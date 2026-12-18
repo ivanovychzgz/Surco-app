@@ -48,22 +48,31 @@ export async function listFolder(folderId: string | null): Promise<DriveItem[]> 
     .sort((a, b) => (a.folder ? 0 : 1) - (b.folder ? 0 : 1) || a.name.localeCompare(b.name, undefined, { numeric: true }));
 }
 
+/** Lo que necesita el reproductor (o fetch) para abrir un archivo de OneDrive. */
+export type StreamSource = { uri: string; headers?: Record<string, string> };
+
 /**
- * Enlace de descarga temporal (dura aprox. una hora y no necesita token), que el reproductor
- * puede abrir directamente. Por eso se pide justo antes de reproducir y no se guarda.
+ * Enlace para abrir el archivo. Primero el enlace de descarga temporal (dura aprox. una hora y
+ * no necesita token). A veces OneDrive no lo incluye en la respuesta: entonces se usa la
+ * dirección /content de Graph con el token, que redirige al archivo. Se pide justo antes de
+ * reproducir y no se guarda.
  */
-export async function getStreamUrl(itemId: string): Promise<string> {
-  const item = await graphGet<{ '@microsoft.graph.downloadUrl'?: string }>(
-    `/me/drive/items/${itemId}?$select=id,@microsoft.graph.downloadUrl`,
-  );
-  const url = item['@microsoft.graph.downloadUrl'];
-  if (!url) throw new Error('OneDrive no dio un enlace para reproducir este archivo');
-  return url;
+export async function getStreamSource(itemId: string): Promise<StreamSource> {
+  try {
+    const item = await graphGet<{ '@microsoft.graph.downloadUrl'?: string }>(`/me/drive/items/${itemId}`);
+    const url = item['@microsoft.graph.downloadUrl'];
+    if (url) return { uri: url };
+  } catch {
+    // Se prueba con /content.
+  }
+  const token = await getAccessToken();
+  return { uri: `${GRAPH}/me/drive/items/${itemId}/content`, headers: { Authorization: `Bearer ${token}` } };
 }
 
 /** Texto de un archivo pequeño de OneDrive (una letra .lrc o .txt). */
 export async function downloadText(itemId: string): Promise<string> {
-  const res = await fetch(await getStreamUrl(itemId));
+  const src = await getStreamSource(itemId);
+  const res = await fetch(src.uri, { headers: src.headers });
   if (!res.ok) throw new Error(`No se pudo descargar el archivo (${res.status})`);
   return res.text();
 }

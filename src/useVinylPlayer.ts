@@ -3,7 +3,7 @@ import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { fileKey, sideEntries, trackEnd, trackSide } from './library';
-import { getStreamUrl } from './onedrive/graph';
+import { getStreamSource } from './onedrive/graph';
 import type { Album, Ambience, Rpm, Side, Track } from './types';
 
 const crackleSource = require('../assets/audio/crackle.wav');
@@ -38,6 +38,16 @@ export function useVinylPlayer() {
   const pendingSeek = useRef<number | null>(null);
   /** La pista cambió sola porque la música siguió: no hay que saltar a su inicio. */
   const flowedOn = useRef(false);
+  /**
+   * Posición a la que tiene que llegar el reproductor tras cargar un archivo o saltar. Mientras
+   * no llega, la posición que informa es vieja y no sirve para decidir que la canción acabó.
+   */
+  const expectAt = useRef<number | null>(null);
+  const expectSince = useRef(0);
+  /** Última posición en la que se oyó música: desde ahí se retoma si el streaming se corta. */
+  const lastGood = useRef(0);
+  /** Reintentos seguidos tras un corte del streaming de OneDrive. */
+  const retries = useRef(0);
   /** Copia de needleDown para leerla tras esperas asíncronas (enlaces de OneDrive). */
   const needleRef = useRef(false);
   const rpmRef = useRef<Rpm>(33);
@@ -88,9 +98,12 @@ export function useVinylPlayer() {
   }, [player]);
 
   const playCurrent = useCallback(
-    async (withSpinUp: boolean, seek: boolean) => {
+    async (withSpinUp: boolean, seek: boolean, resumeAt?: number) => {
       if (!album || !track) return;
       const key = fileKey(track);
+      // Retomar tras un corte: se pide un enlace nuevo y se vuelve a la misma posición.
+      if (resumeAt != null) loadedFile.current = null;
+      const target = resumeAt ?? start;
       if (loadedFile.current !== key) {
         loadedFile.current = key;
         setLoadError(null);
@@ -98,7 +111,7 @@ export function useVinylPlayer() {
         if (track.oneDriveId) {
           setBuffering(true);
           try {
-            source = { uri: await getStreamUrl(track.oneDriveId) };
+            source = await getStreamSource(track.oneDriveId);
           } catch (e) {
             setBuffering(false);
             if (loadedFile.current === key) {
@@ -116,14 +129,20 @@ export function useVinylPlayer() {
           source = track.source;
         }
         player.replace(source ?? null);
-        pendingSeek.current = start > 0 ? start : null;
+        pendingSeek.current = target > 0 ? target : null;
+        expectAt.current = target;
+        expectSince.current = Date.now();
+        lastGood.current = target;
         // ...o levantar la aguja: la canción queda cargada, pero no suena.
         if (!needleRef.current) return;
       } else if (seek) {
+        expectAt.current = start;
+        expectSince.current = Date.now();
+        lastGood.current = start;
         player.seekTo(start).catch(() => {});
       }
       player.play();
-      if (withSpinUp) spinUp();
+      if (withSpinUp && resumeAt == null) spinUp();
       else player.setPlaybackRate(RATE[rpmRef.current]);
       crackle.volume = CRACKLE_VOLUME[ambience];
       if (ambience > 0) crackle.play();
@@ -160,9 +179,61 @@ export function useVinylPlayer() {
     haptic(Haptics.ImpactFeedbackStyle.Light);
   }, [player, crackle]);
 
+  // Cuando el reproductor llega a donde se le mandó, su posición vuelve a ser fiable.
+  useEffect(() => {
+    const t = status.currentTime || 0;
+    if (expectAt.current != null) {
+      const arrived = status.isLoaded && status.playing && t >= expectAt.current - 1 && t < expectAt.current + 5;
+      // Si el salto nunca se confirma, a los 15 s se da por bueno lo que haya.
+      const tooLong = status.isLoaded && status.playing && Date.now() - expectSince.current > 15000;
+      if (arrived || tooLong) expectAt.current = null;
+      return;
+    }
+    if (status.playing && t > 0) {
+      lastGood.current = t;
+      if (t - (track?.start ?? 0) > 20) retries.current = 0; // ya suena con normalidad
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status.currentTime, status.isLoaded, status.playing]);
+
+  /**
+   * El streaming de OneDrive puede cortarse (enlace caducado, red que falla): el reproductor lo
+   * da por terminado o da un error. Se pide un enlace nuevo y se sigue donde se quedó.
+   */
+  const recover = useCallback(
+    (reason: string) => {
+      if (!track?.oneDriveId || !needleRef.current) return false;
+      if (retries.current >= 3) {
+        stopTimers();
+        player.pause();
+        crackle.pause();
+        setNeedleDown(false);
+        needleRef.current = false;
+        loadedFile.current = null;
+        setLoadError(`OneDrive cortó la canción (${reason}). Vuelve a bajar la aguja para reintentar.`);
+        return true;
+      }
+      retries.current += 1;
+      playCurrent(false, false, Math.max(0, lastGood.current - 1));
+      return true;
+    },
+    [track, player, crackle, playCurrent],
+  );
+
+  // Error del reproductor: con OneDrive se reintenta; si no, se avisa.
+  useEffect(() => {
+    if (!status.error || !needleRef.current) return;
+    if (!recover(status.error)) setLoadError(`No se pudo reproducir: ${status.error}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status.error]);
+
   // Fin de archivo: pasa a la siguiente pista o, al acabar la cara, levanta la aguja.
   useEffect(() => {
     if (!status.didJustFinish || !needleDown) return;
+    // ¿Terminó de verdad o se cortó el streaming antes de tiempo?
+    const fileEnd = Math.max(status.duration || 0, album?.duration || 0);
+    const premature = expectAt.current != null || (fileEnd > 0 ? lastGood.current < fileEnd - 5 : lastGood.current < 60);
+    if (premature && recover('terminó antes de tiempo')) return;
     if (trackIndex + 1 < tracks.length) setTrackIndex((i) => i + 1);
     else endSide();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -172,7 +243,7 @@ export function useVinylPlayer() {
   // sola (sin saltos). Al acabar la última canción de la cara, la aguja se levanta.
   const currentTime = status.currentTime || 0;
   useEffect(() => {
-    if (!needleDown || end == null || pendingSeek.current != null || currentTime < end - 0.05) return;
+    if (!needleDown || end == null || pendingSeek.current != null || expectAt.current != null || currentTime < end - 0.05) return;
     if (trackIndex + 1 < tracks.length && fileKey(tracks[trackIndex + 1]) === fileKey(track)) {
       flowedOn.current = true;
       setTrackIndex(trackIndex + 1);
@@ -220,6 +291,8 @@ export function useVinylPlayer() {
     if (!album || !track) return;
     haptic(Haptics.ImpactFeedbackStyle.Medium);
     setSideEnded(false);
+    setLoadError(null);
+    retries.current = 0;
     setNeedleDown(true);
     needleRef.current = true;
     // Si la aguja estaba levantada a media canción, sigue donde se quedó; si no, va a su inicio.
@@ -238,6 +311,8 @@ export function useVinylPlayer() {
   }, [player, crackle]);
 
   const reset = () => {
+    retries.current = 0;
+    expectAt.current = null;
     stopTimers();
     player.pause();
     crackle.pause();

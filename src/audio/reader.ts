@@ -27,10 +27,10 @@ export async function readerForUri(uri: string): Promise<Reader> {
 }
 
 /** Lector a trozos de una URL que admite peticiones parciales (los enlaces de descarga de OneDrive). */
-export async function readerForUrl(url: string): Promise<Reader> {
+export async function readerForUrl(url: string, headers: Record<string, string> = {}): Promise<Reader> {
   const f = (Platform.OS === 'web' ? fetch : expoFetch) as typeof fetch;
   const get = async (o: number, l: number) => {
-    const res = await f(url, { headers: { Range: `bytes=${o}-${o + l - 1}` } });
+    const res = await f(url, { headers: { ...headers, Range: `bytes=${o}-${o + l - 1}` } });
     if (!res.ok) throw new Error(`No se pudo leer el archivo (${res.status})`);
     return { res, bytes: new Uint8Array(await res.arrayBuffer()) };
   };

@@ -21,12 +21,13 @@ async function graphGet<T>(url: string): Promise<T> {
   const token = await getAccessToken();
   const res = await fetch(url.startsWith('http') ? url : `${GRAPH}${url}`, { headers: { Authorization: `Bearer ${token}` } });
   if (!res.ok) {
-    let msg = `${res.status}`;
+    let detail = '';
     try {
       const body = await res.json();
-      msg = body?.error?.message ?? msg;
+      detail = [body?.error?.code, body?.error?.message].filter(Boolean).join(': ');
     } catch {}
-    throw new Error(`OneDrive respondió con un error: ${msg}`);
+    const path = url.replace(GRAPH, '').split('?')[0];
+    throw new Error(`OneDrive respondió ${res.status} en ${path}${detail ? ` (${detail})` : ''}`);
   }
   return res.json() as Promise<T>;
 }
@@ -58,15 +59,37 @@ export type StreamSource = { uri: string; headers?: Record<string, string> };
  * reproducir y no se guarda.
  */
 export async function getStreamSource(itemId: string): Promise<StreamSource> {
+  type Item = { '@microsoft.graph.downloadUrl'?: string; remoteItem?: { id: string; parentReference?: { driveId?: string } } };
+  let base = `/me/drive/items/${itemId}`;
+  let firstError = '';
   try {
-    const item = await graphGet<{ '@microsoft.graph.downloadUrl'?: string }>(`/me/drive/items/${itemId}`);
+    let item = await graphGet<Item>(base);
+    // Un archivo compartido contigo vive en otra unidad: se pide allí.
+    const remote = item.remoteItem;
+    if (!item['@microsoft.graph.downloadUrl'] && remote?.parentReference?.driveId) {
+      base = `/drives/${remote.parentReference.driveId}/items/${remote.id}`;
+      item = await graphGet<Item>(base);
+    }
     const url = item['@microsoft.graph.downloadUrl'];
     if (url) return { uri: url };
-  } catch {
-    // Se prueba con /content.
+    firstError = 'sin downloadUrl';
+  } catch (e) {
+    firstError = e instanceof Error ? e.message : String(e);
   }
+  // Sin enlace temporal: /content con el token, que redirige al archivo. Se comprueba antes de
+  // dárselo al reproductor para poder decir exactamente qué falla.
   const token = await getAccessToken();
-  return { uri: `${GRAPH}/me/drive/items/${itemId}/content`, headers: { Authorization: `Bearer ${token}` } };
+  const uri = `${GRAPH}${base}/content`;
+  const headers = { Authorization: `Bearer ${token}` };
+  let status = 0;
+  try {
+    const probe = await fetch(uri, { headers: { ...headers, Range: 'bytes=0-15' } });
+    status = probe.status;
+    if (probe.ok) return { uri: probe.url && probe.url !== uri ? probe.url : uri, headers: probe.url && probe.url !== uri ? undefined : headers };
+  } catch (e) {
+    throw new Error(`No se pudo abrir el archivo de OneDrive. Enlace: ${firstError}. /content: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  throw new Error(`No se pudo abrir el archivo de OneDrive. Enlace: ${firstError}. /content respondió ${status}.`);
 }
 
 /** Texto de un archivo pequeño de OneDrive (una letra .lrc o .txt). */

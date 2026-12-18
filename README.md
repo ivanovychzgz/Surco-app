@@ -32,7 +32,7 @@ Con Expo Go la app depende de que el ordenador esté encendido y la dirección p
    eas login
    eas init            # vincula el proyecto a tu cuenta (añade un projectId a app.json)
    ```
-3. (Opcional) Pon tu client ID de Microsoft en `eas.json`, en `build.preview.env.EXPO_PUBLIC_ONEDRIVE_CLIENT_ID`, para no tener que pegarlo en la app.
+3. (Opcional) Para no tener que pegar el client ID en la app, añádelo en `eas.json` dentro de `build.preview`: `"env": { "EXPO_PUBLIC_ONEDRIVE_CLIENT_ID": "tu-client-id" }` (EAS no acepta el valor vacío).
 4. Compila:
    - **Android:** `eas build -p android --profile preview`. Tarda unos 10-15 minutos; al acabar te da un enlace y un QR para descargar el `.apk` en el móvil e instalarlo (Android pedirá permitir instalar apps de esa fuente).
    - **iPhone:** `eas build -p ios --profile preview`. Requiere una cuenta de Apple Developer (99 $/año) y registrar el iPhone con `eas device:create` antes de compilar.

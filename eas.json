@@ -8,9 +8,6 @@
       "distribution": "internal",
       "android": {
         "buildType": "apk"
-      },
-      "env": {
-        "EXPO_PUBLIC_ONEDRIVE_CLIENT_ID": ""
       }
     },
     "production": {

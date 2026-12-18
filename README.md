@@ -21,6 +21,25 @@ App móvil para escuchar tu música como si fuera un disco de vinilo. Prototipo 
    ```
 3. Escanea el código QR con la cámara (iPhone) o con Expo Go (Android). El móvil y el ordenador deben estar en la misma red Wi-Fi; si no, usa `npx expo start --tunnel`.
 
+## Instalar Surco como app propia
+
+Con Expo Go la app depende de que el ordenador esté encendido y la dirección para OneDrive cambia con la IP. Instalada como app propia funciona sola y la dirección es siempre `surco://onedrive`. La compilación se hace en la nube de Expo (EAS), gratis, sin Android Studio ni Xcode.
+
+1. Crea una cuenta gratuita en <https://expo.dev/signup>.
+2. En la carpeta del proyecto:
+   ```bash
+   npm install -g eas-cli
+   eas login
+   eas init            # vincula el proyecto a tu cuenta (añade un projectId a app.json)
+   ```
+3. (Opcional) Pon tu client ID de Microsoft en `eas.json`, en `build.preview.env.EXPO_PUBLIC_ONEDRIVE_CLIENT_ID`, para no tener que pegarlo en la app.
+4. Compila:
+   - **Android:** `eas build -p android --profile preview`. Tarda unos 10-15 minutos; al acabar te da un enlace y un QR para descargar el `.apk` en el móvil e instalarlo (Android pedirá permitir instalar apps de esa fuente).
+   - **iPhone:** `eas build -p ios --profile preview`. Requiere una cuenta de Apple Developer (99 $/año) y registrar el iPhone con `eas device:create` antes de compilar.
+5. En Entra, en Authentication → Mobile and desktop applications, añade `surco://onedrive` (puedes dejar también la de Expo Go).
+
+Para actualizar la app después de cambios, vuelve a ejecutar el paso 4.
+
 ## Conectar OneDrive
 
 Surco lee tu OneDrive personal con Microsoft Graph y el permiso `Files.Read` (solo lectura: no puede cambiar ni borrar nada). Para eso Microsoft pide que la app esté registrada a tu nombre. Es gratis y se hace una vez:
@@ -29,7 +48,7 @@ Surco lee tu OneDrive personal con Microsoft Graph y el permiso `Files.Read` (so
 2. **Name:** `Surco`. **Supported account types:** *Personal Microsoft accounts only* (o *Any Entra ID tenant + Personal Microsoft accounts*). Deja la Redirect URI vacía y pulsa **Register**.
 3. En **Overview**, copia el **Application (client) ID**.
 4. Ve a **Authentication** → **Add a platform** → **Mobile and desktop applications** y añade como *Custom redirect URI* la dirección que te muestra Surco en la ventana de OneDrive:
-   - En la app instalada (build de desarrollo o EAS): `surco://onedrive`
+   - En la app instalada (ver [Instalar Surco como app propia](#instalar-surco-como-app-propia)): `surco://onedrive`
    - En Expo Go: algo como `exp://192.168.1.20:8081/--/onedrive` (cambia si cambia la IP del ordenador; si pasa, añade la nueva).
 5. En **API permissions** debería estar `User.Read`; pulsa **Add a permission** → **Microsoft Graph** → **Delegated permissions** y marca `Files.Read`. No hace falta "admin consent" para una cuenta personal.
 6. Pon el client ID en la app de una de estas dos formas:

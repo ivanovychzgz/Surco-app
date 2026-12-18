@@ -14,6 +14,8 @@ export type DriveItem = {
 
 const AUDIO_EXT = /\.(mp3|m4a|aac|flac|wav|ogg|opus|wma)$/i;
 export const isAudio = (item: DriveItem) => !!item.file && (AUDIO_EXT.test(item.name) || !!item.file.mimeType?.startsWith('audio/'));
+/** Archivos de letra (.lrc con tiempos o .txt) que pueden acompañar a las canciones. */
+export const isLyricsItem = (item: DriveItem) => !!item.file && /\.(lrc|txt)$/i.test(item.name);
 
 async function graphGet<T>(url: string): Promise<T> {
   const token = await getAccessToken();
@@ -42,7 +44,7 @@ export async function listFolder(folderId: string | null): Promise<DriveItem[]> 
     url = page['@odata.nextLink'];
   }
   return items
-    .filter((i) => i.folder || isAudio(i))
+    .filter((i) => i.folder || isAudio(i) || isLyricsItem(i))
     .sort((a, b) => (a.folder ? 0 : 1) - (b.folder ? 0 : 1) || a.name.localeCompare(b.name, undefined, { numeric: true }));
 }
 
@@ -57,4 +59,11 @@ export async function getStreamUrl(itemId: string): Promise<string> {
   const url = item['@microsoft.graph.downloadUrl'];
   if (!url) throw new Error('OneDrive no dio un enlace para reproducir este archivo');
   return url;
+}
+
+/** Texto de un archivo pequeño de OneDrive (una letra .lrc o .txt). */
+export async function downloadText(itemId: string): Promise<string> {
+  const res = await fetch(await getStreamUrl(itemId));
+  if (!res.ok) throw new Error(`No se pudo descargar el archivo (${res.status})`);
+  return res.text();
 }

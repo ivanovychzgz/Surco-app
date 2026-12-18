@@ -1,84 +1,277 @@
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { colors } from '../theme';
+import { memo, useMemo, useRef } from 'react';
+import { Animated, Easing, PanResponder, StyleSheet, View } from 'react-native';
+import Svg, { ClipPath, Defs, G, Line, LinearGradient, Polygon, RadialGradient, Rect, Stop, Text as SvgText, Circle } from 'react-native-svg';
 import type { Album } from '../types';
-import { Sleeve } from './Sleeve';
+import { CoverArt } from './CoverArt';
 
 type Props = {
+  /** Discos de la caja; el primero es el que se ve delante. */
   albums: Album[];
-  selectedId: string | null;
-  onSelect: (album: Album) => void;
-  onImport: () => void;
-  onOneDrive: () => void;
+  width: number;
+  onNext: () => void;
+  onOpen: (album: Album) => void;
   onLongPress: (album: Album) => void;
 };
 
-const SLEEVE = 108;
+// Recorte del dibujo original que ocupa la caja expositora de metal.
+const VX = 330;
+const VY = 1160;
+const VW = 940;
+const VH = 1130;
+export const CRATE_RATIO = VH / VW;
+/** Portada de delante, en coordenadas del dibujo. */
+const FRONT = { x: 440, y: 1500, size: 720 };
+const LIP_Y = 2205;
 
-/** Estantería con los discos: se pasan de lado como en una tienda. */
-export function Crate({ albums, selectedId, onSelect, onImport, onOneDrive, onLongPress }: Props) {
+const STRIP_COLORS = ['#2a9d8f', '#e9c46a', '#e4572e', '#606c38', '#8338ec', '#3a5a40', '#d62828', '#0b132b', '#1d3557', '#f4f1de', '#ffd6a5', '#264653'];
+
+/** Lomos de los discos de atrás, cada vez más cerca y más altos (perspectiva). */
+const STRIPS = Array.from({ length: 38 }, (_, i) => {
+  const h = 14 + 0.7 * i;
+  const w = 690 + 1.45 * i;
+  const y = 1212 + 3.67 * i + 0.1 * i * i;
+  const jitter = ((i * 37) % 11) - 5;
+  return { x: 800 - w / 2 + jitter, y, w, h, i };
+});
+
+const Strips = memo(function Strips({ albums }: { albums: Album[] }) {
+  const behind = albums.slice(1);
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
-      <Pressable onPress={onImport} style={[styles.item, styles.import]} accessibilityLabel="Importar un disco">
-        <Text style={styles.plus}>+</Text>
-        <Text style={styles.importText}>Importar{'\n'}disco</Text>
-      </Pressable>
-      <Pressable onPress={onOneDrive} style={[styles.item, styles.import]} accessibilityLabel="Añadir discos desde OneDrive">
-        <Text style={styles.plus}>☁</Text>
-        <Text style={styles.importText}>Desde{'\n'}OneDrive</Text>
-      </Pressable>
-      {albums.map((a) => {
-        const selected = a.id === selectedId;
+    <>
+      {STRIPS.map(({ x, y, w, h, i }) => {
+        // Los 14 de delante son los discos de verdad (repetidos si hay pocos); el resto, relleno.
+        const fromFront = STRIPS.length - 1 - i;
+        const album = behind.length && fromFront < 14 ? behind[fromFront % behind.length] : null;
+        const id = `surco-tira-${i}`;
         return (
-          <Pressable
-            key={a.id}
-            onPress={() => onSelect(a)}
-            onLongPress={() => onLongPress(a)}
-            style={[styles.item, selected && styles.selected]}
-            accessibilityLabel={`${a.title}, de ${a.artist}`}
-          >
-            <View style={styles.sleeve}>
-              <Sleeve album={a} size={SLEEVE} />
-            </View>
-            <Text style={styles.title} numberOfLines={1}>
-              {a.title}
-            </Text>
-            <Text style={styles.artist} numberOfLines={1}>
-              {a.artist}
-            </Text>
-          </Pressable>
+          <G key={i}>
+            <Rect x={x - 3} y={y - 4} width={w + 6} height={8} fill="#000" opacity={0.3} />
+            <Defs>
+              <ClipPath id={id}>
+                <Rect x={x} y={y} width={w} height={h} rx={2} />
+              </ClipPath>
+            </Defs>
+            <G clipPath={`url(#${id})`}>
+              {album ? (
+                <CoverArt album={album} x={x} y={y} size={w} />
+              ) : (
+                <>
+                  <Rect x={x} y={y} width={w} height={h} fill={STRIP_COLORS[i % STRIP_COLORS.length]} />
+                  <Rect x={x + w * 0.2 + ((i * 53) % 200)} y={y} width={w * 0.25} height={h} fill={STRIP_COLORS[(i * 5 + 3) % STRIP_COLORS.length]} opacity={0.8} />
+                </>
+              )}
+            </G>
+            <Rect x={x} y={y} width={w} height={1.6} fill="#fff" opacity={0.5} />
+            <Rect x={x} y={y} width={w} height={h} fill="url(#surco-stripShade)" />
+          </G>
         );
       })}
-    </ScrollView>
+    </>
+  );
+});
+
+function CrateBack({ albums, width, height }: { albums: Album[]; width: number; height: number }) {
+  const next = albums[1];
+  return (
+    <Svg width={width} height={height} viewBox={`${VX} ${VY} ${VW} ${VH}`}>
+      <Defs>
+        <LinearGradient id="surco-walnut" x1="0" y1="0" x2="1" y2="0">
+          <Stop offset="0" stopColor="#5d636b" />
+          <Stop offset="0.35" stopColor="#d4d8dc" />
+          <Stop offset="0.6" stopColor="#9aa0a8" />
+          <Stop offset="1" stopColor="#4e545b" />
+        </LinearGradient>
+        <LinearGradient id="surco-walnutV" x1="0" y1="0" x2="0" y2="1">
+          <Stop offset="0" stopColor="#e6e9ec" />
+          <Stop offset="0.35" stopColor="#b3b8be" />
+          <Stop offset="0.7" stopColor="#8d939a" />
+          <Stop offset="1" stopColor="#5f656c" />
+        </LinearGradient>
+        <LinearGradient id="surco-inside" x1="0" y1="0" x2="0" y2="1">
+          <Stop offset="0" stopColor="#16181b" />
+          <Stop offset="1" stopColor="#2a2d31" />
+        </LinearGradient>
+        <LinearGradient id="surco-stripShade" x1="0" y1="0" x2="0" y2="1">
+          <Stop offset="0" stopColor="#fff" stopOpacity="0.12" />
+          <Stop offset="0.6" stopColor="#000" stopOpacity="0.1" />
+          <Stop offset="1" stopColor="#000" stopOpacity="0.55" />
+        </LinearGradient>
+        <RadialGradient id="surco-crateShadow" cx="50%" cy="50%" r="50%">
+          <Stop offset="0" stopColor="#000" stopOpacity="0.35" />
+          <Stop offset="1" stopColor="#000" stopOpacity="0" />
+        </RadialGradient>
+        <ClipPath id="surco-bin">
+          <Polygon points="438,1200 1162,1200 1205,2205 395,2205" />
+        </ClipPath>
+      </Defs>
+      <Polygon points="438,1200 1162,1200 1205,2205 395,2205" fill="url(#surco-inside)" />
+      <G clipPath="url(#surco-bin)">
+        <Strips albums={albums} />
+        {next && (
+          <>
+            <CoverArt album={next} x={FRONT.x} y={FRONT.y} size={FRONT.size} />
+            <Rect x={FRONT.x} y={FRONT.y} width={FRONT.size} height={FRONT.size} fill="#000" opacity={0.35} />
+          </>
+        )}
+        <Rect x={FRONT.x - 6} y={FRONT.y - 14} width={FRONT.size + 12} height={22} fill="#000" opacity={0.35} />
+      </G>
+      {/* Borde de atrás y paredes laterales de metal */}
+      <Rect x={400} y={1174} width={800} height={30} rx={4} fill="url(#surco-walnutV)" />
+      <Rect x={400} y={1174} width={800} height={3} fill="#fff" opacity={0.2} />
+      <Polygon points="400,1174 438,1174 395,2265 340,2265" fill="url(#surco-walnut)" />
+      <Polygon points="1200,1174 1162,1174 1205,2265 1260,2265" fill="url(#surco-walnut)" />
+      <Line x1={438} y1={1174} x2={395} y2={2265} stroke="#fff" strokeWidth={2} opacity={0.6} />
+      <Line x1={1162} y1={1174} x2={1205} y2={2265} stroke="#fff" strokeWidth={2} opacity={0.6} />
+    </Svg>
   );
 }
 
-const styles = StyleSheet.create({
-  row: { paddingHorizontal: 16, gap: 14, alignItems: 'flex-end' },
-  item: { width: SLEEVE },
-  selected: { transform: [{ translateY: -8 }] },
-  sleeve: {
-    width: SLEEVE,
-    height: SLEEVE,
-    borderRadius: 4,
-    overflow: 'hidden',
-    shadowColor: '#000',
-    shadowOpacity: 0.4,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 3 },
-    elevation: 4,
-  },
-  title: { color: colors.cream, fontSize: 13, fontWeight: '600', marginTop: 6 },
-  artist: { color: colors.creamDim, fontSize: 12 },
-  import: {
-    height: SLEEVE,
-    marginBottom: 36,
-    borderRadius: 4,
-    borderWidth: 2,
-    borderStyle: 'dashed',
-    borderColor: colors.creamDim,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  plus: { color: colors.cream, fontSize: 30, lineHeight: 32 },
-  importText: { color: colors.creamDim, fontSize: 12, textAlign: 'center' },
+const RIVETS = [366, 600, 1000, 1234];
+
+const CrateLip = memo(function CrateLip({ width, height }: { width: number; height: number }) {
+  return (
+    <Svg pointerEvents="none" width={width} height={height} viewBox={`${VX} ${VY} ${VW} ${VH}`} style={StyleSheet.absoluteFill}>
+      <Defs>
+        <LinearGradient id="surco-lip" x1="0" y1="0" x2="0" y2="1">
+          <Stop offset="0" stopColor="#e6e9ec" />
+          <Stop offset="0.35" stopColor="#b3b8be" />
+          <Stop offset="0.7" stopColor="#8d939a" />
+          <Stop offset="1" stopColor="#5f656c" />
+        </LinearGradient>
+        <RadialGradient id="surco-rivet" cx="35%" cy="30%" r="70%">
+          <Stop offset="0" stopColor="#ffffff" />
+          <Stop offset="1" stopColor="#7d8288" />
+        </RadialGradient>
+      </Defs>
+      <Rect x={340} y={LIP_Y} width={920} height={70} rx={6} fill="url(#surco-lip)" />
+      <Rect x={340} y={LIP_Y} width={920} height={4} rx={2} fill="#fff" opacity={0.25} />
+      <Rect x={650} y={2225} width={300} height={32} rx={3} fill="#24272b" stroke="#e3e6e9" strokeWidth={1.5} />
+      {RIVETS.map((x) => (
+        <G key={x}>
+          <Circle cx={x + 1} cy={2242} r={7} fill="#000" opacity={0.35} />
+          <Circle cx={x} cy={2240} r={6.5} fill="url(#surco-rivet)" />
+        </G>
+      ))}
+      <SvgText x={800} y={2247} textAnchor="middle" fontSize={17} fontWeight="bold" letterSpacing={6} fill="#eef0f2">
+        SURCO · DISCOS
+      </SvgText>
+    </Svg>
+  );
 });
+
+/**
+ * Caja expositora de metal con los discos. Arrastra la portada de delante hacia abajo para
+ * pasar al siguiente disco; tócala para verla en grande; mantenla pulsada para quitar el disco.
+ */
+export function Crate({ albums, width, onNext, onOpen, onLongPress }: Props) {
+  const s = width / VW;
+  const height = VH * s;
+  const front = albums[0];
+
+  const fold = useRef(new Animated.Value(0)).current; // 0 = de pie, 1 = tumbada hacia delante
+  const lift = useRef(new Animated.Value(0)).current; // la siguiente sube un poco al aparecer
+  const busy = useRef(false);
+  const live = useRef({ front, onNext, onOpen, onLongPress, s });
+  live.current = { front, onNext, onOpen, onLongPress, s };
+
+  const flip = () => {
+    busy.current = true;
+    Animated.timing(fold, { toValue: 1, duration: 220, easing: Easing.in(Easing.quad), useNativeDriver: false }).start(() => {
+      live.current.onNext();
+      fold.setValue(0.15);
+      lift.setValue(1);
+      Animated.parallel([
+        Animated.timing(fold, { toValue: 0, duration: 300, easing: Easing.out(Easing.quad), useNativeDriver: false }),
+        Animated.timing(lift, { toValue: 0, duration: 300, easing: Easing.out(Easing.quad), useNativeDriver: false }),
+      ]).start(() => {
+        busy.current = false;
+      });
+    });
+  };
+
+  const pan = useMemo(() => {
+    let t0 = 0;
+    let moved = 0;
+    let p = 0;
+    let longTimer: ReturnType<typeof setTimeout> | null = null;
+    let longFired = false;
+    const clearLong = () => {
+      if (longTimer) clearTimeout(longTimer);
+      longTimer = null;
+    };
+    const settle = () => Animated.timing(fold, { toValue: 0, duration: 200, useNativeDriver: false }).start();
+    return PanResponder.create({
+      onStartShouldSetPanResponder: () => !busy.current && !!live.current.front,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: () => {
+        t0 = Date.now();
+        moved = 0;
+        p = 0;
+        longFired = false;
+        clearLong();
+        longTimer = setTimeout(() => {
+          if (moved < 12 && live.current.front) {
+            longFired = true;
+            live.current.onLongPress(live.current.front);
+          }
+        }, 650);
+      },
+      onPanResponderMove: (_, g) => {
+        moved = Math.max(moved, Math.hypot(g.dx, g.dy));
+        if (moved >= 12) clearLong();
+        p = Math.min(1, Math.max(0, g.dy / (420 * live.current.s)));
+        fold.setValue(p * 0.85);
+      },
+      onPanResponderRelease: () => {
+        clearLong();
+        if (longFired) return settle();
+        if (p > 0.2) return flip();
+        settle();
+        // Un toque se mide en píxeles de pantalla: el temblor del dedo no lo estropea.
+        if (moved < 12 && Date.now() - t0 < 600 && live.current.front) live.current.onOpen(live.current.front);
+      },
+      onPanResponderTerminate: () => {
+        clearLong();
+        settle();
+      },
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const frontSize = FRONT.size * s;
+  const visibleH = (LIP_Y - FRONT.y) * s;
+  const scaleY = fold.interpolate({ inputRange: [0, 1], outputRange: [1, 0.02] });
+  const shade = fold.interpolate({ inputRange: [0, 1], outputRange: [0, 0.5] });
+  const translateY = lift.interpolate({ inputRange: [0, 1], outputRange: [0, -16 * s] });
+
+  return (
+    <View style={{ width, height }}>
+      <CrateBack albums={albums} width={width} height={height} />
+      {front && (
+        <View style={{ position: 'absolute', left: (FRONT.x - VX) * s, top: (FRONT.y - VY) * s, width: frontSize, height: visibleH, overflow: 'hidden' }}>
+          <Animated.View
+            {...pan.panHandlers}
+            accessibilityRole="button"
+            accessibilityLabel={`${front.title}, de ${front.artist}. Toca para ver la carátula; arrastra hacia abajo para pasar al siguiente disco`}
+            style={{ width: frontSize, height: frontSize, transformOrigin: 'bottom', transform: [{ translateY }, { scaleY }] }}
+          >
+            <Svg width={frontSize} height={frontSize} viewBox="0 0 720 720">
+              <Defs>
+                <LinearGradient id="surco-coverSheen" x1="0" y1="0" x2="1" y2="1">
+                  <Stop offset="0" stopColor="#fff" stopOpacity="0.22" />
+                  <Stop offset="0.4" stopColor="#fff" stopOpacity="0" />
+                  <Stop offset="1" stopColor="#000" stopOpacity="0.18" />
+                </LinearGradient>
+              </Defs>
+              <CoverArt album={front} x={0} y={0} size={720} />
+              <Rect width={720} height={720} rx={4} fill="url(#surco-coverSheen)" />
+              <Rect width={720} height={720} rx={4} fill="none" stroke="#000" strokeOpacity={0.3} />
+            </Svg>
+            <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: '#000', opacity: shade }]} />
+          </Animated.View>
+        </View>
+      )}
+      <CrateLip width={width} height={height} />
+    </View>
+  );
+}

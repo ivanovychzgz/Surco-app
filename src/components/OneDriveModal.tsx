@@ -1,9 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, Linking, Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { albumFromOneDrive, albumFromOneDriveFile, splitArtistTitle } from '../library';
-import { isSignedIn, NotSignedInError, signIn, signOut } from '../onedrive/auth';
+import { isSignedIn, NotSignedInError, signIn, signOut, startDeviceSignIn, type DeviceCode } from '../onedrive/auth';
 import { clientIdFromEnv, getClientId, isValidClientId, redirectUri, setClientId } from '../onedrive/config';
 import { isAudio, isLyricsItem, listFolder, type DriveItem } from '../onedrive/graph';
 import { colors } from '../theme';
@@ -32,6 +32,17 @@ export function OneDriveModal({ visible, existingIds, onClose, onAdd }: Props) {
   const [items, setItems] = useState<DriveItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [device, setDevice] = useState<DeviceCode | null>(null);
+  const deviceRef = useRef<DeviceCode | null>(null);
+
+  // Al cerrar la ventana se deja de esperar el código.
+  useEffect(() => {
+    if (!visible) {
+      deviceRef.current?.cancel();
+      deviceRef.current = null;
+      setDevice(null);
+    }
+  }, [visible]);
 
   const checkState = useCallback(async () => {
     setError(null);
@@ -76,6 +87,31 @@ export function OneDriveModal({ visible, existingIds, onClose, onAdd }: Props) {
     } catch (e) {
       setError(String((e as Error)?.message ?? e));
     }
+  };
+
+  const doDeviceSignIn = async () => {
+    setError(null);
+    try {
+      const dc = await startDeviceSignIn();
+      deviceRef.current = dc;
+      setDevice(dc);
+      const ok = await dc.wait();
+      if (deviceRef.current !== dc) return;
+      deviceRef.current = null;
+      setDevice(null);
+      if (ok) setPhase('browse');
+      else setError('El código caducó o se canceló. Vuelve a intentarlo.');
+    } catch (e) {
+      deviceRef.current = null;
+      setDevice(null);
+      setError(String((e as Error)?.message ?? e));
+    }
+  };
+
+  const cancelDevice = () => {
+    deviceRef.current?.cancel();
+    deviceRef.current = null;
+    setDevice(null);
   };
 
   const doSignOut = async () => {
@@ -190,11 +226,38 @@ export function OneDriveModal({ visible, existingIds, onClose, onAdd }: Props) {
           </View>
         )}
 
-        {phase === 'signedOut' && (
+        {phase === 'signedOut' && device && (
+          <View style={styles.pad}>
+            <Text style={styles.body}>
+              Abre microsoft.com/link (en el móvil o en el PC), escribe este código e inicia sesión con tu cuenta:
+            </Text>
+            <Text selectable style={styles.code}>
+              {device.userCode}
+            </Text>
+            <Pressable style={styles.primary} onPress={() => Linking.openURL(device.verificationUri)}>
+              <Text style={styles.primaryText}>Abrir microsoft.com/link</Text>
+            </Pressable>
+            <View style={styles.waiting}>
+              <ActivityIndicator color={colors.mustard} />
+              <Text style={styles.rowMeta}>Esperando a que metas el código… Cuando acabes, vuelve a Surco.</Text>
+            </View>
+            <Pressable onPress={cancelDevice} style={{ marginTop: 8 }}>
+              <Text style={styles.link}>Cancelar</Text>
+            </Pressable>
+          </View>
+        )}
+
+        {phase === 'signedOut' && !device && (
           <View style={styles.pad}>
             <Text style={styles.body}>Inicia sesión con tu cuenta Microsoft. Surco solo pide permiso para leer tus archivos.</Text>
-            <Pressable style={styles.primary} onPress={doSignIn}>
-              <Text style={styles.primaryText}>Iniciar sesión con Microsoft</Text>
+            <Pressable style={styles.primary} onPress={doDeviceSignIn}>
+              <Text style={styles.primaryText}>Iniciar sesión con un código</Text>
+            </Pressable>
+            <Text style={[styles.rowMeta, { marginTop: 6, textAlign: 'center' }]}>
+              Recomendado: funciona siempre, sin configurar direcciones.
+            </Text>
+            <Pressable style={styles.secondary} onPress={doSignIn}>
+              <Text style={styles.secondaryText}>Iniciar sesión en el navegador</Text>
             </Pressable>
             <RedirectHint />
             {!clientIdFromEnv() && (
@@ -262,7 +325,7 @@ export function OneDriveModal({ visible, existingIds, onClose, onAdd }: Props) {
 function RedirectHint() {
   return (
     <View style={styles.hint}>
-      <Text style={styles.hintLabel}>Dirección de vuelta (Redirect URI) para registrar en Microsoft:</Text>
+      <Text style={styles.hintLabel}>Solo para "Iniciar sesión en el navegador": dirección de vuelta (Redirect URI) que hay que registrar en Microsoft:</Text>
       <Text selectable style={styles.hintValue}>
         {redirectUri()}
       </Text>
@@ -325,5 +388,15 @@ const styles = StyleSheet.create({
   empty: { color: colors.creamDim, textAlign: 'center', marginTop: 40, paddingHorizontal: 16 },
   footer: { paddingHorizontal: 16, paddingTop: 12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: '#4a3626' },
   signOut: { paddingVertical: 14 },
+  code: {
+    color: colors.cream,
+    fontSize: 34,
+    fontWeight: '800',
+    letterSpacing: 4,
+    textAlign: 'center',
+    marginVertical: 16,
+    fontFamily: 'monospace',
+  },
+  waiting: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 16 },
   error: { color: '#ff9b85', paddingHorizontal: 16, paddingBottom: 12, textAlign: 'center' },
 });

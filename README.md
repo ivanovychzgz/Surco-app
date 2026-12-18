@@ -53,15 +53,14 @@ Surco lee tu OneDrive personal con Microsoft Graph y el permiso `Files.Read` (so
 1. Entra en <https://entra.microsoft.com> con tu cuenta Microsoft y ve a **App registrations** → **New registration**. (Si te dice que necesitas un directorio, crea una cuenta gratuita de Azure en <https://azure.microsoft.com/free>: te crea uno.)
 2. **Name:** `Surco`. **Supported account types:** *Personal Microsoft accounts only* (o *Any Entra ID tenant + Personal Microsoft accounts*). Deja la Redirect URI vacía y pulsa **Register**.
 3. En **Overview**, copia el **Application (client) ID**.
-4. Ve a **Authentication** → **Add a platform** → **Mobile and desktop applications** y añade como *Custom redirect URI* la dirección que te muestra Surco en la ventana de OneDrive:
-   - En la app instalada (ver [Instalar Surco como app propia](#instalar-surco-como-app-propia)): `surco://onedrive`
-   - En Expo Go: algo como `exp://192.168.1.20:8081/--/onedrive` (cambia si cambia la IP del ordenador; si pasa, añade la nueva).
+4. Ve a **Authentication** → **Advanced settings** (o la pestaña **Settings**) y pon **Allow public client flows** en **Yes**. Guarda. Con esto funciona **Iniciar sesión con un código**, que es la forma recomendada: no necesita dirección de vuelta.
+   - Opcional, solo para **Iniciar sesión en el navegador**: en **Add a platform** → **Mobile and desktop applications** añade la dirección que muestra Surco (`surco://onedrive` en la app instalada, `exp://<ip>:8081/--/onedrive` en Expo Go). En algunos Android este modo se queda en la pantalla "¿Está intentando iniciar sesión en Surco?"; por eso existe el inicio con código.
 5. En **API permissions** debería estar `User.Read`; pulsa **Add a permission** → **Microsoft Graph** → **Delegated permissions** y marca `Files.Read`. No hace falta "admin consent" para una cuenta personal.
 6. Pon el client ID en la app de una de estas dos formas:
    - Copia `.env.example` como `.env` y rellena `EXPO_PUBLIC_ONEDRIVE_CLIENT_ID` (reinicia `npx expo start`).
    - O pégalo en la app: en la caja de discos, pulsa **Desde OneDrive** y pégalo ahí.
 
-Después, **Desde OneDrive** → **Iniciar sesión con Microsoft**, ve a tu carpeta de música (por ejemplo `Music/Lps`) y pulsa **Añadir cada archivo como un disco**. El título y el artista salen de las etiquetas del MP3 o, si no las tiene, del nombre `Artista - Álbum.mp3`. La sesión se recuerda; el token se guarda cifrado en el móvil.
+Después, **Desde OneDrive** → **Iniciar sesión con un código**: abre microsoft.com/link, escribe el código que muestra Surco y entra con tu cuenta. Luego vuelve a Surco, ve a tu carpeta de música (por ejemplo `Music/Lps`) y pulsa **Añadir cada archivo como un disco**. El título y el artista salen de las etiquetas del MP3 o, si no las tiene, del nombre `Artista - Álbum.mp3`. La sesión se recuerda; el token se guarda cifrado en el móvil.
 
 Notas:
 - La música se reproduce por streaming, así que hace falta conexión.

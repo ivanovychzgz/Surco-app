@@ -36,6 +36,7 @@ export const discovery: DiscoveryDocument = {
   authorizationEndpoint: `${AUTHORITY}/authorize`,
   tokenEndpoint: `${AUTHORITY}/token`,
 };
+export const deviceCodeEndpoint = `${AUTHORITY}/devicecode`;
 
 /** Solo lectura de archivos + offline_access para no tener que iniciar sesión cada hora. */
 export const SCOPES = ['Files.Read', 'offline_access'];

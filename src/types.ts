@@ -36,6 +36,8 @@ export type Album = {
   duration?: number;
   /** Ya se buscó la portada dentro del MP3. */
   coverChecked?: boolean;
+  /** Ya se buscó la portada en internet (cuando el MP3 no traía ninguna). */
+  coverSearched?: boolean;
   /** Ya se buscaron los silencios entre canciones (con o sin éxito). */
   analyzed?: boolean;
   /** Aviso para la contraportada, por ejemplo "Buscando las canciones…". */

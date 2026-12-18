@@ -40,7 +40,13 @@ function Main() {
   const [work, setWork] = useState<string | null>(null);
   /** Discos de OneDrive que el usuario ha abierto o puesto: solo esos se descargan para separarlos. */
   const [wanted, setWanted] = useState<Set<string>>(new Set());
-  const want = (id: string) => setWanted((w) => (w.has(id) ? w : new Set(w).add(id)));
+  const failed = useRef(new Set<string>());
+  const want = (id: string) =>
+    setWanted((w) => {
+      if (w.has(id)) return w;
+      failed.current.delete(id); // al abrir la portada se vuelve a intentar lo que faltara
+      return new Set(w).add(id);
+    });
 
   const albums = useMemo(() => [demoAlbum, ...imported], [imported]);
   // La caja empieza por el disco de delante y da la vuelta.
@@ -74,7 +80,6 @@ function Main() {
 
   // Portadas y canciones: se sacan de los archivos de uno en uno, sin bloquear la app.
   const working = useRef(false);
-  const failed = useRef(new Set<string>());
   useEffect(() => {
     if (working.current) return;
     const allow = (a: Album) => !a.oneDrive || wanted.has(a.id);
@@ -87,6 +92,8 @@ function Main() {
     (async () => {
       try {
         const done = await enrichAlbum(todo, splitting, (p) => setWork(`Buscando los silencios entre canciones de «${todo.title}»… ${Math.round(p * 100)} %`));
+        // Lo que no se pudo completar ahora (sin conexión, archivo ilegible) se reintenta al volver a abrir la app.
+        if (needsWork(done, allow(done))) failed.current.add(todo.id);
         await update(mark(done));
         vinyl.refreshAlbum(done);
         if (splitting) {

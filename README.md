@@ -12,7 +12,7 @@ La pantalla está pensada para el móvil: el tocadiscos plateado arriba, a lo an
 - **Cambiar de canción girando el disco:** desliza el disco a la derecha para la siguiente y a la izquierda para la anterior.
 - **Cara A y cara B:** al acabar la cara A, la aguja se levanta y hay que darle la vuelta.
 - **Discos enteros en un solo MP3:** se separan las canciones buscando los silencios entre ellas (leyendo el MP3 sin decodificarlo, así que funciona en el móvil y con archivos de una hora). Los discos de la colección de Ivan que ya conocemos (`src/catalog.ts`) traen la lista de canciones y sus tiempos, y no hace falta analizarlos.
-- **Portadas y letras:** la portada sale de la etiqueta del MP3. Si junto a las canciones hay archivos `.lrc` (con tiempos) o `.txt` con el nombre de la canción, la letra aparece bajo el tocadiscos mientras suena.
+- **Portadas y letras:** la portada sale de la etiqueta del MP3; si el archivo no trae ninguna, se busca por título y artista en los catálogos públicos de iTunes y Deezer (hace falta conexión). Si junto a las canciones hay archivos `.lrc` (con tiempos) o `.txt` con el nombre de la canción, la letra aparece bajo el tocadiscos mientras suena.
 - **Sonido de vinilo:** cuatro niveles (Limpio, Suave, Medio, Gastado), en el menú ☰. Añaden crujido y, en "Gastado", una ligera oscilación de velocidad.
 - **Discos desde el móvil:** menú ☰ → "Desde el móvil": elige los MP3 (y sus letras). Si eliges un solo MP3 con el disco entero, se separa por silencios.
 - **Discos desde OneDrive:** inicia sesión con tu cuenta Microsoft (solo lectura), navega hasta tu carpeta de música y añade cada MP3 como un disco (o una carpeta entera como un disco). Suenan por streaming. Para separar las canciones hay que leer el archivo entero, así que un disco de OneDrive solo se analiza cuando abres su portada (mejor con wifi). Ver [Conectar OneDrive](#conectar-onedrive).
@@ -72,6 +72,7 @@ Notas:
 - `src/useVinylPlayer.ts`: lógica de reproducción (aguja, caras, 33/45, varias canciones dentro de un mismo archivo, arranque del plato, crujido).
 - `src/scene/turntableArt.ts`: el dibujo aprobado del tocadiscos, sacado de `tocadiscos-interactivo.html` (por capas: base, disco, brazo y controles).
 - `src/components/Turntable.tsx`, `Crate.tsx`, `CoverViewer.tsx`: tocadiscos, caja de metal y carátula con contraportada.
+- `src/coverSearch.ts`: búsqueda de portadas en internet cuando el MP3 no trae.
 - `src/audio/`: lectura de etiquetas ID3 (portada, título, letra) y curva de volumen del MP3 para encontrar los silencios.
 - `src/analyze.ts`, `src/catalog.ts`, `src/lyrics.ts`: separación de canciones, discos conocidos y letras.
 - `src/library.ts`: discos guardados en el dispositivo.

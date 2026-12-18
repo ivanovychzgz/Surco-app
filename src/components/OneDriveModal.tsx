@@ -5,7 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { albumFromOneDrive, albumFromOneDriveFile, splitArtistTitle } from '../library';
 import { isSignedIn, NotSignedInError, signIn, signOut } from '../onedrive/auth';
 import { clientIdFromEnv, getClientId, isValidClientId, redirectUri, setClientId } from '../onedrive/config';
-import { isAudio, listFolder, type DriveItem } from '../onedrive/graph';
+import { isAudio, isLyricsItem, listFolder, type DriveItem } from '../onedrive/graph';
 import { colors } from '../theme';
 import type { Album } from '../types';
 
@@ -14,7 +14,8 @@ type Props = {
   /** Ids de OneDrive que ya están en la estantería, para marcarlos como añadidos. */
   existingIds: Set<string>;
   onClose: () => void;
-  onAdd: (albums: Album[]) => void;
+  /** Discos nuevos y, si en la carpeta hay letras (.lrc/.txt), esos archivos para buscar las de cada canción. */
+  onAdd: (albums: Album[], lyricFiles: DriveItem[]) => void;
 };
 
 type Crumb = { id: string | null; name: string };
@@ -101,10 +102,12 @@ export function OneDriveModal({ visible, existingIds, onClose, onAdd }: Props) {
   };
 
   const audioFiles = items.filter(isAudio);
+  const lyricFiles = items.filter(isLyricsItem);
+  const shown = items.filter((i) => i.folder || isAudio(i));
   const newFiles = audioFiles.filter((f) => !existingIds.has(f.id));
 
   const addEach = (files: DriveItem[]) => {
-    if (files.length) onAdd(files.map(albumFromOneDriveFile));
+    if (files.length) onAdd(files.map(albumFromOneDriveFile), lyricFiles);
   };
 
   const addFolderAsAlbum = () => {
@@ -112,7 +115,7 @@ export function OneDriveModal({ visible, existingIds, onClose, onAdd }: Props) {
     const tags = audioFiles.find((f) => f.audio?.album)?.audio;
     const title = tags?.album || fromName.title;
     const artist = tags?.albumArtist || tags?.artist || fromName.artist || '';
-    onAdd([albumFromOneDrive(audioFiles, title, artist)]);
+    onAdd([albumFromOneDrive(audioFiles, title, artist)], lyricFiles);
   };
 
   const renderItem = ({ item }: { item: DriveItem }) => {
@@ -218,7 +221,7 @@ export function OneDriveModal({ visible, existingIds, onClose, onAdd }: Props) {
               <ActivityIndicator color={colors.mustard} style={{ marginTop: 40 }} />
             ) : (
               <FlatList
-                data={items}
+                data={shown}
                 keyExtractor={(i) => i.id}
                 renderItem={renderItem}
                 ListEmptyComponent={<Text style={styles.empty}>No hay carpetas ni archivos de audio aquí.</Text>}

@@ -1,7 +1,7 @@
 import { readId3 } from './audio/id3';
-import { mp3Levels, splitBySilence } from './audio/mp3Levels';
-import { readerForUri, readerForUrl, type Reader } from './audio/reader';
-import { saveCover, splitAlbum } from './library';
+import { mp3Levels, splitBySilence, type Sensitivity } from './audio/mp3Levels';
+import { readerForOneDrive, readerForUri, type Reader } from './audio/reader';
+import { loadLevels, saveCover, saveLevels, splitAlbum, unsplitAlbum } from './library';
 import { findCoverOnline } from './coverSearch';
 import { getStreamSource } from './onedrive/graph';
 import type { Album } from './types';
@@ -9,15 +9,15 @@ import type { Album } from './types';
 export const needsSplit = (a: Album) => !a.builtIn && !a.analyzed && a.tracks.length === 1;
 
 /**
- * ¿Le falta al disco algo que podamos sacar de su archivo? La portada se busca siempre (solo
- * hay que leer el principio del archivo). Separar las canciones exige leerlo entero: en los
- * discos de OneDrive eso es descargarlo, así que solo se hace si se pide (allowSplit).
+ * ¿Le falta al disco algo que podamos sacar de su archivo? La portada (solo hay que leer el
+ * principio del archivo) y, si el disco entero está en un solo MP3, las canciones. Esto se hace
+ * nada más importarlo, también con los de OneDrive: el archivo se lee a trozos sin guardarlo.
  */
 export const needsCover = (a: Album) => !a.builtIn && !a.cover && (!a.coverChecked || !a.coverSearched);
 
-export function needsWork(a: Album, allowSplit: boolean): boolean {
+export function needsWork(a: Album): boolean {
   if (a.builtIn) return false;
-  return needsCover(a) || (needsSplit(a) && allowSplit);
+  return needsCover(a) || needsSplit(a);
 }
 
 /**
@@ -61,8 +61,8 @@ async function openReader(album: Album): Promise<Reader | null> {
   const t = album.tracks[0];
   if (!t) return null;
   if (t.oneDriveId) {
-    const src = await getStreamSource(t.oneDriveId);
-    return readerForUrl(src.uri, src.headers);
+    const id = t.oneDriveId;
+    return readerForOneDrive(() => getStreamSource(id));
   }
   const src = t.source;
   if (src && typeof src === 'object' && 'uri' in src && src.uri) return readerForUri(src.uri);
@@ -73,8 +73,8 @@ async function openReader(album: Album): Promise<Reader | null> {
  * Lee la portada del MP3 y, si el disco entero está en un solo archivo, busca los silencios
  * entre canciones para separarlas. Devuelve el disco actualizado.
  */
-export async function enrichAlbum(album: Album, split: boolean, onProgress: (p: number) => void): Promise<Album> {
-  const wantsSplit = split && needsSplit(album);
+export async function enrichAlbum(album: Album, sensitivity: Sensitivity, onProgress: (p: number) => void): Promise<Album> {
+  const wantsSplit = needsSplit(album);
   let reader: Reader | null = null;
   try {
     if (!album.coverChecked || wantsSplit) {
@@ -87,12 +87,11 @@ export async function enrichAlbum(album: Album, split: boolean, onProgress: (p: 
     let next = await withCover(album, reader);
     if (!reader && !album.coverChecked && !wantsSplit && !album.tracks[0]?.oneDriveId) next = { ...next, coverChecked: true };
     if (wantsSplit && reader) {
-      const { curve, duration } = await mp3Levels(reader.read, reader.size, onProgress);
-      const starts = splitBySilence(curve);
-      next =
-        starts.length > 1
-          ? splitAlbum(next, starts, duration)
-          : { ...next, duration, analyzed: true, note: 'No he encontrado silencios claros: suena como disco completo.' };
+      // Por internet se lee a trozos de 4 MB: menos peticiones a OneDrive.
+      const chunk = album.tracks[0]?.oneDriveId ? 4 * 1024 * 1024 : 1024 * 1024;
+      const { curve, duration } = await mp3Levels(reader.read, reader.size, onProgress, chunk);
+      saveLevels(album.id, curve, duration);
+      next = applySplit(next, splitBySilence(curve, sensitivity), duration);
     } else if (wantsSplit) {
       next = { ...next, analyzed: true };
     }
@@ -100,4 +99,23 @@ export async function enrichAlbum(album: Album, split: boolean, onProgress: (p: 
   } finally {
     reader?.close();
   }
+}
+
+function applySplit(album: Album, starts: number[], duration: number): Album {
+  return starts.length > 1
+    ? splitAlbum(album, starts, duration)
+    : { ...album, duration, analyzed: true, note: 'No he encontrado silencios claros: suena como disco completo.' };
+}
+
+/**
+ * Vuelve a separar las canciones de un disco con otra sensibilidad. Si ya se leyó su archivo,
+ * es instantáneo (se usa la curva guardada). Si no, devuelve el disco sin separar y marcado como
+ * pendiente, para que el análisis normal lo lea de nuevo.
+ */
+export async function resplitAlbum(album: Album, sensitivity: Sensitivity): Promise<Album | null> {
+  const whole = unsplitAlbum(album);
+  if (whole.tracks.length !== 1) return null; // canciones en archivos separados
+  const levels = await loadLevels(album.id);
+  if (!levels) return { ...whole, analyzed: false, note: undefined };
+  return applySplit({ ...whole, note: undefined }, splitBySilence(levels.curve, sensitivity), levels.duration);
 }

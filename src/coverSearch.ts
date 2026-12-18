@@ -23,9 +23,9 @@ const volume = (s: string) => simple(s).match(/\b(i{1,3}|iv|v|vi|\d)$/)?.[1] ?? 
 type Candidate = { title: string; artist: string; image: string };
 
 /** Elige el resultado cuyo título y artista coinciden con el disco; si no hay ninguno, nada. */
-export function pickCandidate(list: Candidate[], title: string, artist: string): Candidate | undefined {
+export function pickCandidate<T extends { title: string; artist: string }>(list: T[], title: string, artist: string): T | undefined {
   const knownArtist = !!artist && !/^desconocido$/i.test(artist.trim());
-  const exact = (c: Candidate) => simple(c.title) === simple(title);
+  const exact = (c: T) => simple(c.title) === simple(title);
   if (!knownArtist) return list.find(exact); // sin artista fiable solo vale el título exacto
   const byArtist = list.filter((c) => sameName(c.artist, artist));
   // Primero el título exacto, para no confundir "Use Your Illusion I" con "II".

@@ -107,24 +107,29 @@ export function splitArtistTitle(name: string): { artist?: string; title: string
   return { artist, title };
 }
 
+/** Nombre provisional de una canción separada sin título conocido. */
+const genericName = (i: number, seconds: number) => `Pista ${i + 1} · ${mmss(seconds)}`;
+export const isGenericName = (name: string) => /^Pista \d+ · \d+:\d{2}$/.test(name);
+
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
 
 /**
  * Reparte un disco de un solo archivo en canciones. Si el catálogo tiene la lista y coincide
  * con el número de huecos encontrados, se usan los nombres de verdad.
  */
-export function splitAlbum(album: Album, starts: number[], duration: number): Album {
+export function splitAlbum(album: Album, starts: number[], duration: number, found?: { names: string[]; sides?: Side[] }): Album {
   const base = album.tracks[0];
   const entry = findInCatalog(album.title, album.artist);
-  const names = entry ? [...entry.A, ...entry.B] : [];
+  const catalogNames = entry ? [...entry.A, ...entry.B] : [];
+  const names = found && found.names.length === starts.length ? found.names : catalogNames.length === starts.length ? catalogNames : [];
   const useNames = names.length === starts.length;
-  const half = useNames ? entry!.A.length : Math.ceil(starts.length / 2);
+  const half = names === catalogNames && useNames ? entry!.A.length : Math.ceil(starts.length / 2);
   const tracks: Track[] = starts.map((start, i) => ({
-    name: useNames ? names[i] : `Pista ${i + 1} · ${mmss((starts[i + 1] ?? duration) - start)}`,
+    name: useNames ? names[i] : genericName(i, (starts[i + 1] ?? duration) - start),
     source: base.source,
     oneDriveId: base.oneDriveId,
     start,
-    side: i < half ? 'A' : 'B',
+    side: found?.sides?.[i] ?? (i < half ? 'A' : 'B'),
   }));
   return { ...album, tracks, duration, analyzed: true, note: undefined };
 }
@@ -326,5 +331,5 @@ export function unsplitAlbum(album: Album): Album {
   if (!base || album.tracks.length === 1) return album;
   const same = album.tracks.every((t) => fileKey(t) === fileKey(base));
   if (!same) return album; // canciones en archivos separados: no hay nada que volver a separar
-  return { ...album, tracks: [{ name: album.title, source: base.source, oneDriveId: base.oneDriveId }], analyzed: false };
+  return { ...album, tracks: [{ name: album.title, source: base.source, oneDriveId: base.oneDriveId }], analyzed: false, titlesChecked: false };
 }

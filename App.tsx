@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Platform, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { enrichAlbum, needsSplit, needsWork, resplitAlbum } from './src/analyze';
+import { enrichAlbum, needsSplit, needsTitles, needsWork, resplitAlbum } from './src/analyze';
 import type { Sensitivity } from './src/audio/mp3Levels';
 import { readId3, type Id3 } from './src/audio/id3';
 import { readerForUri } from './src/audio/reader';
@@ -15,7 +15,7 @@ import { MenuSheet } from './src/components/MenuSheet';
 import { NowPlaying } from './src/components/NowPlaying';
 import { OneDriveModal } from './src/components/OneDriveModal';
 import { Turntable, TURNTABLE_RATIO } from './src/components/Turntable';
-import { attachLyrics, createAlbum, deleteAlbumFiles, demoAlbum, isAudioName, loadAlbums, nameParts, saveAlbums, type PickedFile } from './src/library';
+import { attachLyrics, createAlbum, deleteAlbumFiles, demoAlbum, isAudioName, isGenericName, loadAlbums, nameParts, saveAlbums, type PickedFile } from './src/library';
 import { isLyricsFile } from './src/lyrics';
 import { downloadText, type DriveItem } from './src/onedrive/graph';
 import type { Album } from './src/types';
@@ -104,6 +104,8 @@ function Main() {
     if (!todo) return;
     working.current = true;
     const splitting = needsSplit(todo);
+    const titling = !splitting && needsTitles(todo);
+    if (titling) setWork(`Buscando los títulos de las canciones de «${todo.title}»…`);
     const left = pending.filter((a) => needsSplit(a)).length;
     const queue = left > 1 ? ` (quedan ${left})` : '';
     const mark = (a: Album) => importedRef.current.map((x) => (x.id === a.id ? a : x));
@@ -119,9 +121,14 @@ function Main() {
           await update(mark(done));
           vinyl.refreshAlbum(done);
         }
-        if (splitting) {
-          const n = done.tracks.length;
-          setWork(n > 1 ? `«${done.title}»: ${n} canciones separadas.` : `«${done.title}»: sin silencios claros, suena como disco completo.`);
+        const n = done.tracks.length;
+        const named = n > 1 && !done.tracks.some((t) => isGenericName(t.name));
+        if (splitting || titling) {
+          setWork(
+            n > 1
+              ? `«${done.title}»: ${n} canciones${named ? ' con sus títulos' : ' separadas (no encontré sus títulos)'}.`
+              : `«${done.title}»: sin silencios claros, suena como disco completo.`,
+          );
         }
       } catch (e) {
         // Sin conexión o archivo ilegible: se deja como está y se reintenta la próxima vez que se abra la app.

@@ -1,7 +1,8 @@
 import { readId3 } from './audio/id3';
 import { mp3Levels, splitBySilence, type Sensitivity } from './audio/mp3Levels';
 import { readerForOneDrive, readerForUri, type Reader } from './audio/reader';
-import { loadLevels, saveCover, saveLevels, splitAlbum, unsplitAlbum } from './library';
+import { fileKey, isGenericName, loadLevels, saveCover, saveLevels, splitAlbum, unsplitAlbum } from './library';
+import { findTracklist, fitTracklist } from './tracklist';
 import { findCoverOnline } from './coverSearch';
 import { getStreamSource } from './onedrive/graph';
 import type { Album } from './types';
@@ -15,9 +16,38 @@ export const needsSplit = (a: Album) => !a.builtIn && !a.analyzed && a.tracks.le
  */
 export const needsCover = (a: Album) => !a.builtIn && !a.cover && (!a.coverChecked || !a.coverSearched);
 
+/**
+ * Disco separado (o sin silencios claros) cuyas canciones aún no tienen título: se busca la
+ * lista de canciones en internet. Los del catálogo o con títulos propios no lo necesitan.
+ */
+export function needsTitles(a: Album): boolean {
+  if (a.builtIn || !a.analyzed || a.titlesChecked || !a.tracks.length) return false;
+  const key = fileKey(a.tracks[0]);
+  if (!a.tracks.every((t) => fileKey(t) === key)) return false; // una canción por archivo
+  return a.tracks.length === 1 ? !!a.duration : a.tracks.every((t) => isGenericName(t.name));
+}
+
 export function needsWork(a: Album): boolean {
   if (a.builtIn) return false;
-  return needsCover(a) || needsSplit(a);
+  return needsCover(a) || needsSplit(a) || needsTitles(a);
+}
+
+/**
+ * Pone los títulos de verdad a las canciones de un disco separado. Si los silencios dieron otro
+ * número de canciones, recoloca los cortes con la duración de cada una (usando la curva de
+ * volumen guardada). Si no hay conexión, lo deja para otra vez.
+ */
+async function withTitles(album: Album, levels: { curve: number[]; duration: number } | null): Promise<Album> {
+  const list = await findTracklist(album.title, album.artist);
+  if (list === 'offline') return album;
+  const done = { ...album, titlesChecked: true };
+  if (!list) return done;
+  const duration = levels?.duration ?? album.duration ?? 0;
+  const silenceStarts = album.tracks.length > 1 ? album.tracks.map((t) => t.start ?? 0) : [0];
+  const fit = fitTracklist(list, silenceStarts, levels?.curve ?? null, duration);
+  if (!fit) return done;
+  const whole = unsplitAlbum(album);
+  return { ...splitAlbum({ ...whole, note: undefined }, fit.starts, duration, fit), titlesChecked: true };
 }
 
 /**
@@ -92,8 +122,11 @@ export async function enrichAlbum(album: Album, sensitivity: Sensitivity, onProg
       const { curve, duration } = await mp3Levels(reader.read, reader.size, onProgress, chunk);
       saveLevels(album.id, curve, duration);
       next = applySplit(next, splitBySilence(curve, sensitivity), duration);
+      if (needsTitles(next)) next = await withTitles(next, { curve, duration });
     } else if (wantsSplit) {
       next = { ...next, analyzed: true };
+    } else if (needsTitles(next)) {
+      next = await withTitles(next, await loadLevels(album.id));
     }
     return next;
   } finally {
@@ -117,5 +150,7 @@ export async function resplitAlbum(album: Album, sensitivity: Sensitivity): Prom
   if (whole.tracks.length !== 1) return null; // canciones en archivos separados
   const levels = await loadLevels(album.id);
   if (!levels) return { ...whole, analyzed: false, note: undefined };
-  return applySplit({ ...whole, note: undefined }, splitBySilence(levels.curve, sensitivity), levels.duration);
+  const next = applySplit({ ...whole, note: undefined }, splitBySilence(levels.curve, sensitivity), levels.duration);
+  // Los títulos (y, si hace falta, los cortes por duraciones) se vuelven a buscar después.
+  return next.tracks.length > 1 || next.duration ? { ...next, titlesChecked: false } : next;
 }

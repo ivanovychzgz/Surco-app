@@ -1,4 +1,5 @@
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { BUILD } from '../version';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors } from '../theme';
 import type { Album, Ambience } from '../types';
@@ -50,6 +51,7 @@ export function MenuSheet({ visible, front, status, ambience, onAmbience, onImpo
         <Text style={styles.tip}>
           En la caja: arrastra la portada hacia abajo para pasar al siguiente disco, tócala para verla en grande y mantenla pulsada para quitarla.
         </Text>
+        <Text style={styles.tip}>Versión: {BUILD}</Text>
       </SafeAreaView>
     </Modal>
   );

@@ -3,7 +3,7 @@ import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { fileKey, sideEntries, trackEnd, trackSide } from './library';
-import { getStreamUrl } from './onedrive/graph';
+import { getStreamSource } from './onedrive/graph';
 import type { Album, Ambience, Rpm, Side, Track } from './types';
 
 const crackleSource = require('../assets/audio/crackle.wav');
@@ -111,7 +111,7 @@ export function useVinylPlayer() {
         if (track.oneDriveId) {
           setBuffering(true);
           try {
-            source = { uri: await getStreamUrl(track.oneDriveId) };
+            source = await getStreamSource(track.oneDriveId);
           } catch (e) {
             setBuffering(false);
             if (loadedFile.current === key) {

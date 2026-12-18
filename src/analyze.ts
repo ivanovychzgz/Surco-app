@@ -3,7 +3,7 @@ import { mp3Levels, splitBySilence } from './audio/mp3Levels';
 import { readerForUri, readerForUrl, type Reader } from './audio/reader';
 import { saveCover, splitAlbum } from './library';
 import { findCoverOnline } from './coverSearch';
-import { getStreamUrl } from './onedrive/graph';
+import { getStreamSource } from './onedrive/graph';
 import type { Album } from './types';
 
 export const needsSplit = (a: Album) => !a.builtIn && !a.analyzed && a.tracks.length === 1;
@@ -60,7 +60,10 @@ async function online(): Promise<boolean> {
 async function openReader(album: Album): Promise<Reader | null> {
   const t = album.tracks[0];
   if (!t) return null;
-  if (t.oneDriveId) return readerForUrl(await getStreamUrl(t.oneDriveId));
+  if (t.oneDriveId) {
+    const src = await getStreamSource(t.oneDriveId);
+    return readerForUrl(src.uri, src.headers);
+  }
   const src = t.source;
   if (src && typeof src === 'object' && 'uri' in src && src.uri) return readerForUri(src.uri);
   return null;

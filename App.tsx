@@ -6,6 +6,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { AmbienceControl } from './src/components/AmbienceControl';
 import { Crate } from './src/components/Crate';
 import { ImportModal } from './src/components/ImportModal';
+import { OneDriveModal } from './src/components/OneDriveModal';
 import { Turntable } from './src/components/Turntable';
 import { createAlbum, deleteAlbumFiles, demoAlbum, loadAlbums, saveAlbums, type PickedFile } from './src/library';
 import { colors } from './src/theme';
@@ -22,7 +23,12 @@ function Main() {
   const [imported, setImported] = useState<Album[]>([]);
   const [pending, setPending] = useState<PickedFile[] | null>(null);
   const [saving, setSaving] = useState(false);
+  const [showOneDrive, setShowOneDrive] = useState(false);
   const albums = useMemo(() => [demoAlbum, ...imported], [imported]);
+  const oneDriveIds = useMemo(
+    () => new Set(imported.flatMap((a) => a.tracks.map((t) => t.oneDriveId).filter((id): id is string => !!id))),
+    [imported],
+  );
 
   useEffect(() => {
     loadAlbums().then(setImported);
@@ -51,6 +57,16 @@ function Main() {
     }
   };
 
+  const addFromOneDrive = async (added: Album[]) => {
+    const next = [...imported, ...added];
+    setImported(next);
+    await saveAlbums(next);
+    if (added.length === 1) {
+      setShowOneDrive(false);
+      vinyl.loadAlbum(added[0]);
+    }
+  };
+
   const confirmDelete = (album: Album) => {
     if (album.builtIn) return;
     const remove = async () => {
@@ -70,15 +86,19 @@ function Main() {
     ]);
   };
 
-  const hint = !vinyl.album
-    ? 'Elige un disco de la estantería'
-    : vinyl.sideEnded
-      ? vinyl.hasOtherSide
-        ? `Fin de la cara ${vinyl.side}. Dale la vuelta.`
-        : 'Fin del disco'
-      : vinyl.needleDown
-        ? 'Desliza el disco para cambiar de canción'
-        : 'Arrastra el brazo hasta el disco';
+  const hint = vinyl.loadError
+    ? vinyl.loadError
+    : vinyl.buffering
+      ? 'Cargando desde OneDrive…'
+      : !vinyl.album
+        ? 'Elige un disco de la estantería'
+        : vinyl.sideEnded
+          ? vinyl.hasOtherSide
+            ? `Fin de la cara ${vinyl.side}. Dale la vuelta.`
+            : 'Fin del disco'
+          : vinyl.needleDown
+            ? 'Desliza el disco para cambiar de canción'
+            : 'Arrastra el brazo hasta el disco';
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']}>
@@ -129,10 +149,13 @@ function Main() {
           selectedId={vinyl.album?.id ?? null}
           onSelect={(a) => vinyl.album?.id !== a.id && vinyl.loadAlbum(a)}
           onImport={pickFiles}
+          onOneDrive={() => setShowOneDrive(true)}
           onLongPress={confirmDelete}
         />
         <Text style={styles.footnote}>Mantén pulsado un disco importado para quitarlo.</Text>
       </ScrollView>
+
+      <OneDriveModal visible={showOneDrive} existingIds={oneDriveIds} onClose={() => setShowOneDrive(false)} onAdd={addFromOneDrive} />
 
       <ImportModal
         visible={!!pending}

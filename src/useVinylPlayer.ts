@@ -3,7 +3,8 @@ import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 import { sideTracks } from './library';
-import type { Album, Ambience, Side } from './types';
+import { getStreamUrl } from './onedrive/graph';
+import type { Album, Ambience, Side, Track } from './types';
 
 const crackleSource = require('../assets/audio/crackle.wav');
 const CRACKLE_VOLUME: Record<Ambience, number> = { 0: 0, 1: 0.12, 2: 0.25, 3: 0.4 };
@@ -29,6 +30,14 @@ export function useVinylPlayer() {
   const rampTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const wowTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const loadedKey = useRef<string | null>(null);
+  /** Copia de needleDown para leerla tras esperas asíncronas (enlaces de OneDrive). */
+  const needleRef = useRef(false);
+  const [buffering, setBuffering] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    needleRef.current = needleDown;
+  }, [needleDown]);
 
   const tracks = album ? sideTracks(album, side) : [];
   const track = tracks[trackIndex];
@@ -63,12 +72,36 @@ export function useVinylPlayer() {
   }, [player]);
 
   const playCurrent = useCallback(
-    (withSpinUp: boolean) => {
+    async (withSpinUp: boolean) => {
       if (!album || !track) return;
       const key = `${album.id}:${side}:${trackIndex}`;
       if (loadedKey.current !== key) {
-        player.replace(track.source);
         loadedKey.current = key;
+        setLoadError(null);
+        let source: Track['source'];
+        if (track.oneDriveId) {
+          setBuffering(true);
+          try {
+            source = { uri: await getStreamUrl(track.oneDriveId) };
+          } catch (e) {
+            setBuffering(false);
+            if (loadedKey.current === key) {
+              loadedKey.current = null;
+              setLoadError(e instanceof Error ? e.message : String(e));
+              setNeedleDown(false);
+              needleRef.current = false;
+            }
+            return;
+          }
+          setBuffering(false);
+          // Mientras llegaba el enlace, el usuario pudo cambiar de disco o de canción.
+          if (loadedKey.current !== key) return;
+        } else {
+          source = track.source;
+        }
+        player.replace(source ?? null);
+        // ...o levantar la aguja: la canción queda cargada, pero no suena.
+        if (!needleRef.current) return;
       }
       player.play();
       if (withSpinUp) spinUp();
@@ -95,6 +128,7 @@ export function useVinylPlayer() {
       player.pause();
       crackle.pause();
       setNeedleDown(false);
+      needleRef.current = false;
       setSideEnded(true);
       haptic(Haptics.ImpactFeedbackStyle.Light);
     }
@@ -130,6 +164,7 @@ export function useVinylPlayer() {
     haptic(Haptics.ImpactFeedbackStyle.Medium);
     setSideEnded(false);
     setNeedleDown(true);
+    needleRef.current = true;
     playCurrent(true);
   }, [album, track, playCurrent]);
 
@@ -138,6 +173,7 @@ export function useVinylPlayer() {
     player.pause();
     crackle.pause();
     setNeedleDown(false);
+    needleRef.current = false;
     haptic(Haptics.ImpactFeedbackStyle.Light);
   }, [player, crackle]);
 
@@ -147,7 +183,9 @@ export function useVinylPlayer() {
       player.pause();
       crackle.pause();
       loadedKey.current = null;
+      setLoadError(null);
       setNeedleDown(false);
+      needleRef.current = false;
       setSideEnded(false);
       setSide('A');
       setTrackIndex(0);
@@ -165,6 +203,7 @@ export function useVinylPlayer() {
     crackle.pause();
     loadedKey.current = null;
     setNeedleDown(false);
+    needleRef.current = false;
     setSideEnded(false);
     setSide(other);
     setTrackIndex(0);
@@ -203,6 +242,8 @@ export function useVinylPlayer() {
     duration,
     sideProgress,
     hasOtherSide,
+    buffering,
+    loadError,
     loadAlbum,
     dropNeedle,
     liftNeedle,

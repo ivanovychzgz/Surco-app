@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Directory, File, Paths } from 'expo-file-system';
 import { Platform } from 'react-native';
+import type { DriveItem } from './onedrive/graph';
 import type { Album, Side, Track } from './types';
 import { colorFor } from './theme';
 
@@ -43,7 +44,12 @@ export type PickedFile = { uri: string; name: string };
 
 /** Quita la extensión y los números de pista del principio: "01 - Canción.mp3" → "Canción". */
 export function trackNameFromFile(name: string): string {
-  return name.replace(/\.[^.]+$/, '').replace(/^\s*\d+\s*[-_.)]?\s*/, '').trim() || name;
+  return (
+    name
+      .replace(/\.[^.]+$/, '')
+      .replace(/^\s*\d+\s*[-_.)]?\s*/, '')
+      .trim() || name
+  );
 }
 
 /**
@@ -71,8 +77,45 @@ export async function createAlbum(files: PickedFile[], title: string, artist: st
   return { id, title: finalTitle, artist: artist.trim() || 'Desconocido', color: colorFor(finalTitle), tracks };
 }
 
+/** "Artista - Álbum" → { artist, title }. Si no hay guion, todo es el título. */
+export function splitArtistTitle(name: string): { artist?: string; title: string } {
+  const base = name.replace(/\.[^.]+$/, '').trim();
+  const m = base.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+  return m ? { artist: m[1].trim(), title: m[2].trim() } : { title: base };
+}
+
+const newId = () => `od-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+/** Un disco con varias canciones de OneDrive (por ejemplo, una carpeta con un álbum). */
+export function albumFromOneDrive(files: DriveItem[], title: string, artist: string): Album {
+  const sorted = [...files].sort(
+    (a, b) => (a.audio?.track ?? 0) - (b.audio?.track ?? 0) || a.name.localeCompare(b.name, undefined, { numeric: true }),
+  );
+  const tracks: Track[] = sorted.map((f) => ({ name: f.audio?.title || trackNameFromFile(f.name), oneDriveId: f.id }));
+  const finalTitle = title.trim() || 'Disco sin título';
+  return { id: newId(), title: finalTitle, artist: artist.trim() || 'Desconocido', color: colorFor(finalTitle), tracks, oneDrive: true };
+}
+
+/**
+ * Un disco por archivo, para colecciones como la de Ivan (un MP3 por LP). El título y el artista
+ * salen de las etiquetas del MP3 si OneDrive las tiene; si no, del nombre "Artista - Álbum.mp3".
+ */
+export function albumFromOneDriveFile(file: DriveItem): Album {
+  const fromName = splitArtistTitle(file.name);
+  const title = file.audio?.album || fromName.title;
+  const artist = file.audio?.albumArtist || file.audio?.artist || fromName.artist || 'Desconocido';
+  return {
+    id: newId(),
+    title,
+    artist,
+    color: colorFor(title),
+    tracks: [{ name: title, oneDriveId: file.id }],
+    oneDrive: true,
+  };
+}
+
 export function deleteAlbumFiles(album: Album): void {
-  if (Platform.OS === 'web' || album.builtIn) return;
+  if (Platform.OS === 'web' || album.builtIn || album.oneDrive) return;
   try {
     const dir = new Directory(Paths.document, 'discos', album.id);
     if (dir.exists) dir.delete();

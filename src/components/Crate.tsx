@@ -8,18 +8,23 @@ type Props = {
   selectedId: string | null;
   onSelect: (album: Album) => void;
   onImport: () => void;
+  onOneDrive: () => void;
   onLongPress: (album: Album) => void;
 };
 
 const SLEEVE = 108;
 
 /** Estantería con los discos: se pasan de lado como en una tienda. */
-export function Crate({ albums, selectedId, onSelect, onImport, onLongPress }: Props) {
+export function Crate({ albums, selectedId, onSelect, onImport, onOneDrive, onLongPress }: Props) {
   return (
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.row}>
       <Pressable onPress={onImport} style={[styles.item, styles.import]} accessibilityLabel="Importar un disco">
         <Text style={styles.plus}>+</Text>
         <Text style={styles.importText}>Importar{'\n'}disco</Text>
+      </Pressable>
+      <Pressable onPress={onOneDrive} style={[styles.item, styles.import]} accessibilityLabel="Añadir discos desde OneDrive">
+        <Text style={styles.plus}>☁</Text>
+        <Text style={styles.importText}>Desde{'\n'}OneDrive</Text>
       </Pressable>
       {albums.map((a) => {
         const selected = a.id === selectedId;

@@ -2,6 +2,7 @@
   "expo": {
     "name": "Surco",
     "slug": "surco-app",
+    "scheme": "surco",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -26,7 +27,9 @@
     "backgroundColor": "#2b1d14",
     "plugins": [
       "expo-audio",
-      "expo-document-picker"
+      "expo-document-picker",
+      "expo-secure-store",
+      "expo-web-browser"
     ]
   }
 }

@@ -2,7 +2,10 @@ import type { AudioSource } from 'expo-audio';
 
 export type Track = {
   name: string;
-  source: AudioSource;
+  /** Audio local o incluido en la app. Las pistas de OneDrive no lo llevan: se pide un enlace al reproducir. */
+  source?: AudioSource;
+  /** Id del archivo en OneDrive (Microsoft Graph). */
+  oneDriveId?: string;
 };
 
 export type Album = {
@@ -13,6 +16,8 @@ export type Album = {
   color: string;
   tracks: Track[];
   builtIn?: boolean;
+  /** El audio está en OneDrive y se reproduce por streaming. */
+  oneDrive?: boolean;
 };
 
 export type Side = 'A' | 'B';

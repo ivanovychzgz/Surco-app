@@ -5,22 +5,24 @@ import { colors } from '../theme';
 type Props = {
   visible: boolean;
   fileCount: number;
+  lyricCount: number;
   suggestedTitle: string;
+  suggestedArtist: string;
   busy: boolean;
   onCancel: () => void;
   onSave: (title: string, artist: string) => void;
 };
 
 /** Tras elegir los archivos, se le pone nombre al disco antes de guardarlo en la estantería. */
-export function ImportModal({ visible, fileCount, suggestedTitle, busy, onCancel, onSave }: Props) {
+export function ImportModal({ visible, fileCount, lyricCount, suggestedTitle, suggestedArtist, busy, onCancel, onSave }: Props) {
   const [title, setTitle] = useState('');
   const [artist, setArtist] = useState('');
   useEffect(() => {
     if (visible) {
       setTitle(suggestedTitle);
-      setArtist('');
+      setArtist(suggestedArtist);
     }
-  }, [visible, suggestedTitle]);
+  }, [visible, suggestedTitle, suggestedArtist]);
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onCancel}>
@@ -28,7 +30,10 @@ export function ImportModal({ visible, fileCount, suggestedTitle, busy, onCancel
         <View style={styles.card}>
           <Text style={styles.heading}>Nuevo disco</Text>
           <Text style={styles.sub}>
-            {fileCount} {fileCount === 1 ? 'canción' : 'canciones'}. Se repartirán entre la cara A y la cara B.
+            {fileCount === 1
+              ? 'Un solo archivo: si es el disco entero, se separarán las canciones por los silencios.'
+              : `${fileCount} canciones. Se repartirán entre la cara A y la cara B.`}
+            {lyricCount > 0 ? ` Y ${lyricCount} ${lyricCount === 1 ? 'archivo' : 'archivos'} de letra.` : ''}
           </Text>
           <Text style={styles.label}>Título</Text>
           <TextInput value={title} onChangeText={setTitle} style={styles.input} placeholder="Título del disco" placeholderTextColor="#8a7d66" />

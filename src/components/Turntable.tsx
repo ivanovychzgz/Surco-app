@@ -1,36 +1,95 @@
-import { useEffect, useRef } from 'react';
-import { Animated, PanResponder, StyleSheet, View } from 'react-native';
-import Svg, { Circle, Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
-import { colors } from '../theme';
-import type { Album, Side } from '../types';
-import { Record } from './Record';
-import { Tonearm } from './Tonearm';
+import { memo, useEffect, useMemo, useRef, type ComponentRef } from 'react';
+import { Animated, PanResponder, Pressable, StyleSheet, View, type GestureResponderEvent } from 'react-native';
+import Svg, { Circle, ClipPath, Defs, G, SvgXml } from 'react-native-svg';
+import { ARM, BASE, CONTROLS, DEFS, DISC, TOP } from '../scene/turntableArt';
+import type { Album, Rpm } from '../types';
+import { CoverArt } from './CoverArt';
 
 type Props = {
-  size: number;
+  width: number;
   album: Album | null;
-  side: Side;
   needleDown: boolean;
   sideProgress: number;
+  rpm: Rpm;
   onDrop: () => void;
   onLift: () => void;
   onSkip: (dir: 1 | -1) => void;
+  onRpm: (rpm: Rpm) => void;
 };
 
-/** 33⅓ rpm = una vuelta cada 1,8 s. */
-const DEG_PER_SEC = 360 / 1.8;
+// Recorte del dibujo original (1600 de ancho) que ocupa el tocadiscos.
+const VX = 130;
+const VY = 130;
+const VW = 1340;
+const VH = 1000;
+export const TURNTABLE_RATIO = VH / VW;
 
-export function Turntable({ size, album, side, needleDown, sideProgress, onDrop, onLift, onSkip }: Props) {
-  const platterR = size * 0.4;
-  const cx = size * 0.45;
-  const cy = size * 0.5;
+const CX = 640; // centro del plato
+const CY = 590;
+const PIVOT = { x: 1215, y: 310 }; // eje del brazo
+const STYLUS = { x: 911, y: 810 }; // punta de la aguja con el brazo a 0°
+const REST = -28; // brazo sobre su soporte
+const MIN_DEG = -30;
+const MAX_DEG = 10;
+/** Soltar el brazo por encima de este ángulo lo apoya en el disco. */
+const DROP_DEG = -17;
+
+/** Distancia al centro del disco a la que cae la aguja con el brazo girado a grados. */
+function needleRadius(deg: number) {
+  const t = (deg * Math.PI) / 180;
+  const dx = STYLUS.x - PIVOT.x;
+  const dy = STYLUS.y - PIVOT.y;
+  const x = PIVOT.x + dx * Math.cos(t) - dy * Math.sin(t);
+  const y = PIVOT.y + dx * Math.sin(t) + dy * Math.cos(t);
+  return Math.hypot(x - CX, y - CY);
+}
+/** Ángulo del brazo para que la aguja quede a una distancia r del centro. */
+function angleForRadius(r: number) {
+  let best = 0;
+  let err = Infinity;
+  for (let a = MIN_DEG; a <= MAX_DEG; a += 0.1) {
+    const e = Math.abs(needleRadius(a) - r);
+    if (e < err) {
+      err = e;
+      best = a;
+    }
+  }
+  return best;
+}
+/** La primera canción está en el borde y la última cerca de la etiqueta. */
+const grooveAngle = (progress: number) => angleForRadius(368 - (368 - 200) * Math.min(1, Math.max(0, progress)));
+
+const svgDoc = (viewBox: string, body: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}">${DEFS}${body}</svg>`;
+const FULL = `${VX} ${VY} ${VW} ${VH}`;
+const DISC_BOX = `${CX - 380} ${CY - 380} 760 760`;
+const BASE_XML = svgDoc(FULL, BASE);
+const TOP_XML = svgDoc(FULL, TOP);
+const ARM_XML = svgDoc(FULL, ARM);
+const DISC_XML = svgDoc(DISC_BOX, DISC);
+
+const Layer = memo(function Layer({ xml, w, h }: { xml: string; w: number; h: number }) {
+  return <SvgXml xml={xml} width={w} height={h} />;
+});
+
+/** 33⅓ rpm = una vuelta cada 1,8 s. */
+const DEG_PER_SEC_33 = 360 / 1.8;
+
+/**
+ * El tocadiscos plateado aprobado: el disco gira con el plato, el brazo se arrastra hasta el
+ * disco (o se toca la perilla de la izquierda) y los botones 33 y 45 cambian la velocidad.
+ */
+export function Turntable({ width, album, needleDown, sideProgress, rpm, onDrop, onLift, onSkip, onRpm }: Props) {
+  const s = width / VW;
+  const height = VH * s;
+  const px = (x: number) => (x - VX) * s;
+  const py = (y: number) => (y - VY) * s;
 
   // Giro del disco: la velocidad sube y baja poco a poco, como un plato de verdad.
   const angle = useRef(new Animated.Value(0)).current;
-  const state = useRef({ angle: 0, speed: 0, target: 0, nudge: 0 });
+  const spin = useRef({ angle: 0, speed: 0, target: 0, nudge: 0 });
   useEffect(() => {
-    state.current.target = needleDown ? 1 : 0;
-  }, [needleDown]);
+    spin.current.target = needleDown ? (rpm === 45 ? 45 / (100 / 3) : 1) : 0;
+  }, [needleDown, rpm]);
   useEffect(() => {
     let raf = 0;
     let last = Date.now();
@@ -38,103 +97,205 @@ export function Turntable({ size, album, side, needleDown, sideProgress, onDrop,
       const now = Date.now();
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
-      const s = state.current;
-      const rate = s.target > s.speed ? 1.2 : 0.7; // arranca más rápido de lo que frena
-      s.speed += Math.sign(s.target - s.speed) * Math.min(Math.abs(s.target - s.speed), rate * dt);
-      s.angle = (s.angle + s.speed * DEG_PER_SEC * dt + s.nudge) % 360;
-      s.nudge = 0;
-      angle.setValue(s.angle);
+      const st = spin.current;
+      const k = st.target > st.speed ? 2.2 : 0.9; // arranca más rápido de lo que frena
+      st.speed += (st.target - st.speed) * (1 - Math.exp(-k * dt));
+      if (st.target === 0 && st.speed < 0.003) st.speed = 0;
+      if (st.speed > 0 || st.nudge) {
+        st.angle = (st.angle + st.speed * DEG_PER_SEC_33 * dt + st.nudge) % 360;
+        st.nudge = 0;
+        angle.setValue(st.angle);
+      }
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [angle]);
 
-  // Deslizar sobre el disco = girarlo con la mano para cambiar de pista.
-  const lastDx = useRef(0);
-  const recordPan = useRef(
-    PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 6,
-      onPanResponderGrant: () => {
-        lastDx.current = 0;
-      },
-      onPanResponderMove: (_, g) => {
-        state.current.nudge += (g.dx - lastDx.current) * 0.8;
-        lastDx.current = g.dx;
-      },
-      onPanResponderRelease: (_, g) => {
-        if (Math.abs(g.dx) > 50) skipRef.current(g.dx > 0 ? 1 : -1);
-      },
-    }),
-  ).current;
+  // Deslizar sobre el disco = girarlo con la mano para cambiar de canción.
   const skipRef = useRef(onSkip);
   skipRef.current = onSkip;
+  const lastDx = useRef(0);
+  const discPan = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => true,
+        onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 6,
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderGrant: () => {
+          lastDx.current = 0;
+        },
+        onPanResponderMove: (_, g) => {
+          spin.current.nudge += (g.dx - lastDx.current) * 0.8;
+          lastDx.current = g.dx;
+        },
+        onPanResponderRelease: (_, g) => {
+          if (Math.abs(g.dx) > 50) skipRef.current(g.dx > 0 ? 1 : -1);
+        },
+      }),
+    [],
+  );
+
+  // Brazo: sigue al disco mientras suena y vuelve a su soporte al levantarlo.
+  const arm = useRef(new Animated.Value(REST)).current;
+  const dragging = useRef(false);
+  const target = needleDown ? grooveAngle(sideProgress) : REST;
+  useEffect(() => {
+    if (dragging.current) return;
+    Animated.spring(arm, { toValue: target, useNativeDriver: false, speed: 4, bounciness: 1 }).start();
+  }, [target, arm]);
+
+  const box = useRef<ComponentRef<typeof View>>(null);
+  const origin = useRef({ x: 0, y: 0 });
+  const live = useRef({ album, needleDown, onDrop, onLift, s });
+  live.current = { album, needleDown, onDrop, onLift, s };
+
+  const angleFromTouch = (e: GestureResponderEvent) => {
+    const sc = live.current.s;
+    const x = (e.nativeEvent.pageX - origin.current.x) / sc + VX;
+    const y = (e.nativeEvent.pageY - origin.current.y) / sc + VY;
+    const base = Math.atan2(STYLUS.y - PIVOT.y, STYLUS.x - PIVOT.x);
+    const now = Math.atan2(y - PIVOT.y, x - PIVOT.x);
+    let deg = ((now - base) * 180) / Math.PI;
+    if (deg > 180) deg -= 360;
+    if (deg < -180) deg += 360;
+    return Math.max(MIN_DEG, Math.min(MAX_DEG, deg));
+  };
+
+  const armPan = useMemo(
+    () =>
+      PanResponder.create({
+        onStartShouldSetPanResponder: () => !!live.current.album,
+        onPanResponderTerminationRequest: () => false,
+        onPanResponderGrant: () => {
+          dragging.current = true;
+          box.current?.measureInWindow((x: number, y: number) => {
+            origin.current = { x, y };
+          });
+        },
+        onPanResponderMove: (e, g) => {
+          if (Math.abs(g.dx) + Math.abs(g.dy) < 6) return;
+          arm.setValue(angleFromTouch(e));
+        },
+        onPanResponderRelease: (e, g) => {
+          dragging.current = false;
+          const p = live.current;
+          if (Math.abs(g.dx) + Math.abs(g.dy) < 6) {
+            // Un toque pone o quita la aguja.
+            if (p.needleDown) p.onLift();
+            else p.onDrop();
+            return;
+          }
+          const deg = angleFromTouch(e);
+          if (deg >= DROP_DEG) {
+            if (!p.needleDown) p.onDrop();
+            else Animated.spring(arm, { toValue: grooveAngle(0), useNativeDriver: false }).start();
+          } else {
+            if (p.needleDown) p.onLift();
+            Animated.spring(arm, { toValue: REST, useNativeDriver: false }).start();
+          }
+        },
+        onPanResponderTerminate: () => {
+          dragging.current = false;
+        },
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [arm],
+  );
+
+  const controlsXml = useMemo(
+    () =>
+      svgDoc(
+        FULL,
+        CONTROLS.replace('__KNOB__', needleDown ? '55' : '0')
+          .replace('__LED33__', rpm === 33 ? '#ff7a3d' : '#c7cacf')
+          .replace('__LED45__', rpm === 45 ? '#ff7a3d' : '#c7cacf'),
+      ),
+    [needleDown, rpm],
+  );
 
   const rotate = angle.interpolate({ inputRange: [0, 360], outputRange: ['0deg', '360deg'] });
-  const recordSize = platterR * 2 * 0.97;
+  const armRotate = arm.interpolate({ inputRange: [-360, 360], outputRange: ['-360deg', '360deg'] });
+  const discSize = 760 * s;
 
   return (
-    <View style={{ width: size, height: size }}>
-      {/* Base de madera */}
-      <Svg width={size} height={size} style={StyleSheet.absoluteFill}>
-        <Defs>
-          <LinearGradient id="wood" x1="0" y1="0" x2="1" y2="1">
-            <Stop offset="0" stopColor="#5a3b24" />
-            <Stop offset="1" stopColor="#3a2617" />
-          </LinearGradient>
-        </Defs>
-        <Rect x={2} y={2} width={size - 4} height={size - 4} rx={size * 0.05} fill="url(#wood)" />
-        <Circle cx={cx} cy={cy} r={platterR} fill="#2a2a2a" />
-        <Circle cx={cx} cy={cy} r={platterR * 0.985} fill="#1a1a1a" />
-        {/* Botón de velocidad, decorativo */}
-        <Circle cx={size * 0.12} cy={size * 0.9} r={size * 0.03} fill="#c9c1b0" />
-        <Circle cx={size * 0.12} cy={size * 0.9} r={size * 0.012} fill={needleDown ? colors.mustard : '#555'} />
-      </Svg>
+    <View ref={box} style={{ width, height }} collapsable={false}>
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        <Layer xml={BASE_XML} w={width} h={height} />
+      </View>
 
-      {album && (
-        <Animated.View
-          {...recordPan.panHandlers}
-          style={{
-            position: 'absolute',
-            left: cx - recordSize / 2,
-            top: cy - recordSize / 2,
-            width: recordSize,
-            height: recordSize,
-            transform: [{ rotate }],
-          }}
-        >
-          <Record size={recordSize} album={album} side={side} />
-        </Animated.View>
-      )}
+      {/* Disco: gira con el plato. Con un disco puesto, la etiqueta es su portada. */}
+      <Animated.View
+        {...discPan.panHandlers}
+        accessibilityLabel={album ? `Disco ${album.title}. Desliza para cambiar de canción` : 'Disco'}
+        style={{ position: 'absolute', left: px(CX - 380), top: py(CY - 380), width: discSize, height: discSize, borderRadius: discSize / 2, transform: [{ rotate }] }}
+      >
+        <Layer xml={DISC_XML} w={discSize} h={discSize} />
+        {album && (
+          <Svg pointerEvents="none" style={StyleSheet.absoluteFill} width={discSize} height={discSize} viewBox={DISC_BOX}>
+            <Defs>
+              <ClipPath id="surco-etiqueta">
+                <Circle cx={CX} cy={CY} r={120} />
+              </ClipPath>
+            </Defs>
+            <G clipPath="url(#surco-etiqueta)">
+              <CoverArt album={album} x={CX - 120} y={CY - 120} size={240} />
+            </G>
+            <Circle cx={CX} cy={CY} r={120} fill="none" stroke="#cfccc5" strokeWidth={2} />
+          </Svg>
+        )}
+      </Animated.View>
 
-      {/* Brillo fijo sobre el vinilo (no gira) */}
-      {album && (
-        <Svg
-          pointerEvents="none"
-          width={recordSize}
-          height={recordSize}
-          style={{ position: 'absolute', left: cx - recordSize / 2, top: cy - recordSize / 2 }}
-        >
-          <Defs>
-            <LinearGradient id="sheen" x1="0" y1="0" x2="1" y2="1">
-              <Stop offset="0.2" stopColor="#fff" stopOpacity="0" />
-              <Stop offset="0.45" stopColor="#fff" stopOpacity="0.09" />
-              <Stop offset="0.55" stopColor="#fff" stopOpacity="0" />
-            </LinearGradient>
-          </Defs>
-          <Circle cx={recordSize / 2} cy={recordSize / 2} r={recordSize / 2} fill="url(#sheen)" />
-        </Svg>
-      )}
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        <Layer xml={TOP_XML} w={width} h={height} />
+      </View>
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        <Layer xml={controlsXml} w={width} h={height} />
+      </View>
 
-      <Tonearm
-        size={size}
-        enabled={!!album}
-        needleDown={needleDown}
-        sideProgress={sideProgress}
-        onDrop={onDrop}
-        onLift={onLift}
+      {/* Brazo: gira sobre su eje. Se agarra por la cápsula o por el tubo. */}
+      <Animated.View
+        pointerEvents="box-none"
+        style={[StyleSheet.absoluteFill, { transformOrigin: [px(PIVOT.x), py(PIVOT.y), 0], transform: [{ rotate: armRotate }] }]}
+      >
+        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+          <Layer xml={ARM_XML} w={width} h={height} />
+        </View>
+        <View
+          {...armPan.panHandlers}
+          accessibilityRole="adjustable"
+          accessibilityLabel={needleDown ? 'Levantar la aguja' : 'Bajar la aguja'}
+          style={[styles.handle, { left: px(820), top: py(680), width: 230 * s, height: 230 * s, borderRadius: 115 * s }]}
+        />
+        <View
+          {...armPan.panHandlers}
+          style={[styles.handle, { left: px(1110), top: py(430), width: 160 * s, height: 220 * s }]}
+        />
+      </Animated.View>
+
+      {/* Perilla de encendido y botones de velocidad */}
+      <Pressable
+        onPress={() => (needleDown ? onLift() : onDrop())}
+        disabled={!album}
+        accessibilityRole="button"
+        accessibilityLabel={needleDown ? 'Parar' : 'Poner en marcha'}
+        style={[styles.handle, { left: px(190), top: py(870), width: 160 * s, height: 160 * s, borderRadius: 80 * s }]}
       />
+      {([33, 45] as Rpm[]).map((v) => (
+        <Pressable
+          key={v}
+          onPress={() => onRpm(v)}
+          accessibilityRole="button"
+          accessibilityLabel={`${v} revoluciones por minuto`}
+          accessibilityState={{ selected: rpm === v }}
+          hitSlop={8}
+          style={[styles.handle, { left: px(v === 33 ? 1100 : 1214), top: py(930), width: 110 * s, height: 90 * s }]}
+        />
+      ))}
     </View>
   );
 }
+
+const styles = StyleSheet.create({
+  handle: { position: 'absolute' },
+});

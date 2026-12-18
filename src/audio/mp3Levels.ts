@@ -75,8 +75,9 @@ export async function mp3Levels(
   read: ReadRange,
   size: number,
   onProgress?: (p: number) => void,
+  /** Tamaño de cada lectura. Por internet conviene más grande: menos peticiones. */
+  CHUNK = 1024 * 1024,
 ): Promise<{ curve: number[]; duration: number }> {
-  const CHUNK = 1024 * 1024;
   let offset = 0;
   // Salta la etiqueta ID3v2 del principio (portada, letra...).
   const head = await read(0, 10);
@@ -139,8 +140,29 @@ export async function mp3Levels(
   return { curve, duration: t };
 }
 
+/**
+ * Cuánto corta la separación. "Normal" sirve para casi todos los discos; "menos" evita trocear
+ * canciones con pausas o finales falsos; "más" encuentra canciones enlazadas con huecos cortos.
+ */
+export type Sensitivity = 'menos' | 'normal' | 'mas';
+
+type Rules = {
+  /** Pares [dB por debajo del volumen normal, segundos mínimos de silencio], de más prudente a menos. */
+  tries: [number, number][];
+  /** Duración mínima de una canción, en segundos. */
+  minTrack: number;
+  /** Duración media mínima de las canciones encontradas, en segundos. */
+  minAverage: number;
+};
+
+const RULES: Record<Sensitivity, Rules> = {
+  menos: { tries: [[40, 1.2], [32, 1.2], [25, 1.5]], minTrack: 60, minAverage: 180 },
+  normal: { tries: [[40, 0.5], [32, 0.5], [25, 0.6], [20, 0.7], [16, 0.8]], minTrack: 45, minAverage: 150 },
+  mas: { tries: [[40, 0.3], [32, 0.35], [25, 0.4], [20, 0.5], [16, 0.6], [12, 0.8]], minTrack: 30, minAverage: 100 },
+};
+
 /** Busca huecos de silencio con un umbral dado. Devuelve el inicio (s) de cada canción. */
-function cuts(curve: number[], threshold: number, minSilence: number): number[] {
+function cuts(curve: number[], threshold: number, minSilence: number, minTrack: number): number[] {
   const res = [0];
   let start = -1;
   const minN = Math.round(minSilence / WINDOW);
@@ -150,37 +172,31 @@ function cuts(curve: number[], threshold: number, minSilence: number): number[] 
     if (!silent && start >= 0) {
       if (i - start >= minN && start > 0 && i < curve.length) {
         const t = i * WINDOW - 0.3;
-        if (t - res[res.length - 1] >= 45) res.push(Math.round(t * 10) / 10);
+        if (t - res[res.length - 1] >= minTrack) res.push(Math.round(t * 10) / 10);
       }
       start = -1;
     }
   }
-  // Una "canción" de menos de 45 s al final suele ser aplausos o el surco de salida.
-  if (res.length > 1 && curve.length * WINDOW - res[res.length - 1] < 45) res.pop();
+  // Una "canción" muy corta al final suele ser aplausos o el surco de salida.
+  if (res.length > 1 && curve.length * WINDOW - res[res.length - 1] < minTrack) res.pop();
   return res;
 }
 
 /**
  * Prueba varios umbrales de silencio y se queda con el que encuentra más canciones
- * de duración normal (de media, 2:30 o más). Con un solo corte en 0, no hay separación.
+ * de duración normal. Con un solo corte en 0, no hay separación.
  */
-export function splitBySilence(curve: number[]): number[] {
+export function splitBySilence(curve: ArrayLike<number>, sensitivity: Sensitivity = 'normal'): number[] {
   if (curve.length === 0) return [0];
-  const sorted = [...curve].sort((x, y) => x - y);
+  const list = Array.from(curve);
+  const sorted = [...list].sort((x, y) => x - y);
   const median = sorted[Math.floor(sorted.length * 0.5)];
-  const duration = curve.length * WINDOW;
+  const duration = list.length * WINDOW;
+  const rules = RULES[sensitivity];
   let best = [0];
-  // De más prudente a menos: un umbral muy por debajo del volumen normal solo encuentra
-  // silencios de verdad; uno más alto también corta en los pasajes tranquilos.
-  for (const [below, silence] of [
-    [40, 0.5],
-    [32, 0.5],
-    [25, 0.6],
-    [20, 0.7],
-    [16, 0.8],
-  ]) {
-    const c = cuts(curve, median - below, silence);
-    if (duration / c.length >= 150 && c.length > best.length) best = c;
+  for (const [below, silence] of rules.tries) {
+    const c = cuts(list, median - below, silence, rules.minTrack);
+    if (duration / c.length >= rules.minAverage && c.length > best.length) best = c;
   }
   return best;
 }

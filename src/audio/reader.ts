@@ -42,3 +42,32 @@ export async function readerForUrl(url: string, headers: Record<string, string> 
     close: () => {},
   };
 }
+
+/**
+ * Lector de un archivo de OneDrive que aguanta un análisis largo: el enlace de descarga caduca
+ * (más o menos a la hora) y en el móvil la conexión se corta a veces. Si una lectura falla, se
+ * pide un enlace nuevo y se reintenta unas cuantas veces antes de rendirse.
+ */
+export async function readerForOneDrive(open: () => Promise<{ uri: string; headers?: Record<string, string> }>): Promise<Reader> {
+  const fresh = async () => {
+    const src = await open();
+    return readerForUrl(src.uri, src.headers);
+  };
+  let current = await fresh();
+  const read: ReadRange = async (o, l) => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      try {
+        if (attempt > 0) {
+          await new Promise((r) => setTimeout(r, 1000 * attempt));
+          current = await fresh();
+        }
+        return await current.read(o, l);
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    throw lastError;
+  };
+  return { size: current.size, read, close: () => current.close() };
+}

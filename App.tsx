@@ -3,7 +3,9 @@ import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Platform, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { enrichAlbum, needsSplit, needsWork } from './src/analyze';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { enrichAlbum, needsSplit, needsWork, resplitAlbum } from './src/analyze';
+import type { Sensitivity } from './src/audio/mp3Levels';
 import { readId3, type Id3 } from './src/audio/id3';
 import { readerForUri } from './src/audio/reader';
 import { CoverViewer } from './src/components/CoverViewer';
@@ -21,6 +23,7 @@ import { useVinylPlayer } from './src/useVinylPlayer';
 
 const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const NOW_H = 84;
+const SENSITIVITY_KEY = 'surco.split.sensitivity';
 
 /**
  * Pantalla única pensada para el móvil: el tocadiscos arriba, a lo ancho, y debajo la caja
@@ -38,8 +41,18 @@ function Main() {
   const [showMenu, setShowMenu] = useState(false);
   const [viewing, setViewing] = useState<Album | null>(null);
   const [work, setWork] = useState<string | null>(null);
-  /** Discos de OneDrive que el usuario ha abierto o puesto: solo esos se descargan para separarlos. */
+  /** Discos que el usuario ha abierto: pasan los primeros en la cola de análisis. */
   const [wanted, setWanted] = useState<Set<string>>(new Set());
+  const [sensitivity, setSensitivityState] = useState<Sensitivity>('normal');
+  useEffect(() => {
+    AsyncStorage.getItem(SENSITIVITY_KEY).then((v) => {
+      if (v === 'menos' || v === 'normal' || v === 'mas') setSensitivityState(v);
+    });
+  }, []);
+  const setSensitivity = (v: Sensitivity) => {
+    setSensitivityState(v);
+    AsyncStorage.setItem(SENSITIVITY_KEY, v).catch(() => {});
+  };
   const failed = useRef(new Set<string>());
   const want = (id: string) =>
     setWanted((w) => {
@@ -78,24 +91,34 @@ function Main() {
     [],
   );
 
-  // Portadas y canciones: se sacan de los archivos de uno en uno, sin bloquear la app.
+  // Portadas y canciones: se sacan de los archivos de uno en uno, sin bloquear la app. Los discos
+  // nuevos (del móvil o de OneDrive) se analizan nada más importarlos; los que el usuario abre
+  // pasan delante. El resultado se guarda con el disco, así que no se repite.
   const working = useRef(false);
+  const sensitivityRef = useRef(sensitivity);
+  sensitivityRef.current = sensitivity;
   useEffect(() => {
     if (working.current) return;
-    const allow = (a: Album) => !a.oneDrive || wanted.has(a.id);
-    const todo = imported.find((a) => !failed.current.has(a.id) && needsWork(a, allow(a)));
+    const pending = imported.filter((a) => !failed.current.has(a.id) && needsWork(a));
+    const todo = pending.find((a) => wanted.has(a.id)) ?? pending[0];
     if (!todo) return;
     working.current = true;
-    const splitting = needsSplit(todo) && allow(todo);
+    const splitting = needsSplit(todo);
+    const left = pending.filter((a) => needsSplit(a)).length;
+    const queue = left > 1 ? ` (quedan ${left})` : '';
     const mark = (a: Album) => importedRef.current.map((x) => (x.id === a.id ? a : x));
     if (splitting) update(mark({ ...todo, note: 'Buscando las canciones en tu archivo…' }));
     (async () => {
       try {
-        const done = await enrichAlbum(todo, splitting, (p) => setWork(`Buscando los silencios entre canciones de «${todo.title}»… ${Math.round(p * 100)} %`));
+        const verb = todo.oneDrive ? 'Leyendo desde OneDrive' : 'Buscando los silencios entre canciones de';
+        const done = await enrichAlbum(todo, sensitivityRef.current, (p) => setWork(`${verb} «${todo.title}»… ${Math.round(p * 100)} %${queue}`));
         // Lo que no se pudo completar ahora (sin conexión, archivo ilegible) se reintenta al volver a abrir la app.
-        if (needsWork(done, allow(done))) failed.current.add(todo.id);
-        await update(mark(done));
-        vinyl.refreshAlbum(done);
+        if (needsWork(done)) failed.current.add(todo.id);
+        // Si mientras tanto se quitó el disco de la caja, no se vuelve a poner.
+        if (importedRef.current.some((x) => x.id === done.id)) {
+          await update(mark(done));
+          vinyl.refreshAlbum(done);
+        }
         if (splitting) {
           const n = done.tracks.length;
           setWork(n > 1 ? `«${done.title}»: ${n} canciones separadas.` : `«${done.title}»: sin silencios claros, suena como disco completo.`);
@@ -103,7 +126,7 @@ function Main() {
       } catch (e) {
         // Sin conexión o archivo ilegible: se deja como está y se reintenta la próxima vez que se abra la app.
         failed.current.add(todo.id);
-        await update(mark({ ...todo, note: undefined }));
+        if (importedRef.current.some((x) => x.id === todo.id)) await update(mark({ ...todo, note: undefined }));
         setWork(`No se pudo leer «${todo.title}»: ${e instanceof Error ? e.message : String(e)}`);
       } finally {
         working.current = false;
@@ -113,6 +136,26 @@ function Main() {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [imported, wanted]);
+
+  /** Vuelve a separar un disco con la sensibilidad elegida (al instante si ya se leyó su archivo). */
+  const resplit = async (album: Album) => {
+    if (working.current && album.note?.startsWith('Buscando')) return; // ya se está analizando
+    const next = await resplitAlbum(album, sensitivityRef.current);
+    if (!next) {
+      setWork(`«${album.title}» ya tiene cada canción en su propio archivo.`);
+      return;
+    }
+    failed.current.delete(album.id);
+    want(album.id);
+    await update(importedRef.current.map((x) => (x.id === album.id ? next : x)));
+    vinyl.refreshAlbum(next);
+    if (next.analyzed) {
+      const n = next.tracks.length;
+      setWork(n > 1 ? `«${next.title}»: ${n} canciones.` : `«${next.title}»: sin silencios claros con esta sensibilidad.`);
+    } else {
+      setWork(`Volviendo a leer «${album.title}» para separar sus canciones…`);
+    }
+  };
 
   const showAtFront = (added: Album[], list: Album[]) => {
     const idx = list.findIndex((a) => a.id === added[0]?.id);
@@ -291,6 +334,9 @@ function Main() {
         onImport={pickFiles}
         onOneDrive={() => setShowOneDrive(true)}
         onRemove={confirmDelete}
+        sensitivity={sensitivity}
+        onSensitivity={setSensitivity}
+        onResplit={resplit}
         onClose={() => setShowMenu(false)}
       />
 

@@ -164,7 +164,7 @@ export async function saveCover(albumId: string, picture: Id3['picture']): Promi
     const file = new File(dir, /png/i.test(picture.mime) ? 'portada.png' : 'portada.jpg');
     if (file.exists) file.delete();
     file.create();
-    file.write(picture.data);
+    await file.write(picture.data);
     return file.uri;
   } catch {
     return undefined;
@@ -272,4 +272,59 @@ export function deleteAlbumFiles(album: Album): void {
   } catch {
     // Si no se puede borrar la carpeta, el disco igual desaparece de la estantería.
   }
+}
+
+/**
+ * Curva de volumen del archivo de un disco (la que sale al buscar los silencios). Se guarda para
+ * poder volver a separar las canciones con otra sensibilidad sin leer otra vez el archivo entero,
+ * que en OneDrive sería descargarlo de nuevo. Medio dB de precisión: ~140 KB por hora de música.
+ */
+const levelsInMemory = new Map<string, { curve: Int16Array; duration: number }>();
+
+export function saveLevels(albumId: string, curve: number[], duration: number): void {
+  const packed = Int16Array.from(curve, (v) => Math.max(-32768, Math.min(32767, Math.round(v * 2))));
+  levelsInMemory.set(albumId, { curve: packed, duration });
+  if (Platform.OS === 'web') return;
+  try {
+    const dir = new Directory(Paths.document, 'discos', albumId);
+    dir.create({ intermediates: true, idempotent: true });
+    const file = new File(dir, 'niveles.bin');
+    if (file.exists) file.delete();
+    file.create();
+    const head = new Float64Array([duration]);
+    const bytes = new Uint8Array(8 + packed.byteLength);
+    bytes.set(new Uint8Array(head.buffer), 0);
+    bytes.set(new Uint8Array(packed.buffer), 8);
+    file.writeSync(bytes);
+  } catch {
+    // Sin la curva guardada, volver a separar leerá el archivo otra vez.
+  }
+}
+
+export async function loadLevels(albumId: string): Promise<{ curve: number[]; duration: number } | null> {
+  const unpack = (v: Int16Array) => Array.from(v, (x) => x / 2);
+  const mem = levelsInMemory.get(albumId);
+  if (mem) return { curve: unpack(mem.curve), duration: mem.duration };
+  if (Platform.OS === 'web') return null;
+  try {
+    const file = new File(new Directory(Paths.document, 'discos', albumId), 'niveles.bin');
+    if (!file.exists) return null;
+    const bytes = await file.bytes();
+    const copy = bytes.slice(); // alineado para leerlo como números
+    const duration = new Float64Array(copy.buffer, 0, 1)[0];
+    const curve = new Int16Array(copy.buffer, 8, (copy.byteLength - 8) >> 1);
+    levelsInMemory.set(albumId, { curve, duration });
+    return { curve: unpack(curve), duration };
+  } catch {
+    return null;
+  }
+}
+
+/** Deja un disco ya separado como estaba al importarlo: un solo archivo, una sola pista. */
+export function unsplitAlbum(album: Album): Album {
+  const base = album.tracks[0];
+  if (!base || album.tracks.length === 1) return album;
+  const same = album.tracks.every((t) => fileKey(t) === fileKey(base));
+  if (!same) return album; // canciones en archivos separados: no hay nada que volver a separar
+  return { ...album, tracks: [{ name: album.title, source: base.source, oneDriveId: base.oneDriveId }], analyzed: false };
 }

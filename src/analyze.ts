@@ -2,7 +2,7 @@ import { readId3 } from './audio/id3';
 import { mp3Levels, splitBySilence, type Sensitivity } from './audio/mp3Levels';
 import { readerForOneDrive, readerForUri, type Reader } from './audio/reader';
 import { fileKey, isGenericName, loadLevels, saveCover, saveLevels, splitAlbum, unsplitAlbum } from './library';
-import { findTracklist, fitTracklist } from './tracklist';
+import { findTracklists, fitTracklist } from './tracklist';
 import { findCoverOnline } from './coverSearch';
 import { getStreamSource } from './onedrive/graph';
 import type { Album } from './types';
@@ -38,16 +38,35 @@ export function needsWork(a: Album): boolean {
  * volumen guardada). Si no hay conexión, lo deja para otra vez.
  */
 async function withTitles(album: Album, levels: { curve: number[]; duration: number } | null): Promise<Album> {
-  const list = await findTracklist(album.title, album.artist);
-  if (list === 'offline') return album;
+  const lists = await findTracklists(album.title, album.artist);
+  if (lists === 'offline') return album;
   const done = { ...album, titlesChecked: true };
-  if (!list) return done;
+  const who = `«${album.title}»${album.artist && !/^desconocido$/i.test(album.artist) ? ` de ${album.artist}` : ''}`;
+  if (!lists.length) {
+    return { ...done, note: `No he encontrado la lista de canciones de ${who} en internet. Revisa que el título y el artista sean los del disco.` };
+  }
   const duration = levels?.duration ?? album.duration ?? 0;
   const silenceStarts = album.tracks.length > 1 ? album.tracks.map((t) => t.start ?? 0) : [0];
-  const fit = fitTracklist(list, silenceStarts, levels?.curve ?? null, duration);
-  if (!fit) return done;
-  const whole = unsplitAlbum(album);
-  return { ...splitAlbum({ ...whole, note: undefined }, fit.starts, duration, fit), titlesChecked: true };
+  for (const list of lists) {
+    const fit = fitTracklist(list, silenceStarts, levels?.curve ?? null, duration);
+    if (fit) {
+      const whole = unsplitAlbum(album);
+      return { ...splitAlbum({ ...whole, note: undefined }, fit.starts, duration, fit), titlesChecked: true };
+    }
+  }
+  // La lista existe pero no cuadra con los cortes y no tenemos la curva de volumen de este
+  // archivo (se separó con una versión anterior): se vuelve a leer una vez para colocar los
+  // cortes con las duraciones.
+  if (!levels && !album.levelsRead) {
+    return { ...unsplitAlbum(album), analyzed: false, titlesChecked: false, note: undefined };
+  }
+  const l = lists[0];
+  const mins = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`;
+  const listLen = l.durations.reduce((a, b) => a + b, 0);
+  return {
+    ...done,
+    note: `He encontrado ${who} (${l.names.length} canciones, ${mins(listLen)}), pero no encaja con tu archivo (${mins(duration)}${album.tracks.length > 1 ? `, ${album.tracks.length} cortes` : ''}). Prueba otra sensibilidad en el menú y «Volver a separar».`,
+  };
 }
 
 /**
@@ -121,6 +140,7 @@ export async function enrichAlbum(album: Album, sensitivity: Sensitivity, onProg
       const chunk = album.tracks[0]?.oneDriveId ? 4 * 1024 * 1024 : 1024 * 1024;
       const { curve, duration } = await mp3Levels(reader.read, reader.size, onProgress, chunk);
       saveLevels(album.id, curve, duration);
+      next = { ...next, levelsRead: true };
       next = applySplit(next, splitBySilence(curve, sensitivity), duration);
       if (needsTitles(next)) next = await withTitles(next, { curve, duration });
     } else if (wantsSplit) {

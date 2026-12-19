@@ -7,7 +7,7 @@ import type { Side } from './types';
  * sin clave). Sirve para poner el título de verdad a cada canción separada y, cuando los
  * silencios no bastan, para colocar los cortes con la duración de cada canción.
  */
-export type Tracklist = { names: string[]; durations: number[]; sides?: Side[] };
+export type Tracklist = { names: string[]; durations: number[]; sides?: Side[]; source?: string };
 
 async function json(url: string, headers?: Record<string, string>): Promise<any> {
   const res = await fetch(url, { headers });
@@ -15,7 +15,7 @@ async function json(url: string, headers?: Record<string, string>): Promise<any>
   return res.json();
 }
 
-const valid = (l: Tracklist | null): l is Tracklist => !!l && l.names.length > 1 && l.durations.every((d) => d > 0);
+const valid = (l: Tracklist | null): l is Tracklist => !!l && Array.isArray(l.names) && l.names.length > 1 && l.durations.every((d) => d > 0);
 
 async function fromItunes(title: string, artist: string): Promise<Tracklist | null> {
   const term = encodeURIComponent(`${artist} ${title}`.trim());
@@ -40,9 +40,14 @@ async function fromDeezer(title: string, artist: string): Promise<Tracklist | nu
   return { names: tracks.map((t: any) => String(t.title ?? '')), durations: tracks.map((t: any) => Number(t.duration ?? 0)) };
 }
 
-/** MusicBrainz: prefiere la edición en vinilo, que trae las caras (A1, A2… B1…). */
-async function fromMusicBrainz(title: string, artist: string): Promise<Tracklist | null> {
-  const headers = { 'User-Agent': 'Surco/1.0 (app personal de vinilos)', Accept: 'application/json' };
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * MusicBrainz: hasta tres ediciones que coincidan, primero las de vinilo (traen las caras A1,
+ * A2… B1…). Pide no más de una consulta por segundo, o responde con error.
+ */
+async function fromMusicBrainz(title: string, artist: string): Promise<Tracklist[]> {
+  const headers = { 'User-Agent': 'Surco/1.0 ( https://github.com/ivanovychzgz )', Accept: 'application/json' };
   const esc = (s: string) => s.replace(/["\\]/g, ' ');
   const q = encodeURIComponent(`release:"${esc(title)}"${artist && !/^desconocido$/i.test(artist) ? ` AND artist:"${esc(artist)}"` : ''}`);
   const data = await json(`https://musicbrainz.org/ws/2/release/?query=${q}&fmt=json&limit=25`, headers);
@@ -53,39 +58,53 @@ async function fromMusicBrainz(title: string, artist: string): Promise<Tracklist
     vinyl: (r.media ?? []).some((m: any) => /vinyl/i.test(m.format ?? '')),
   }));
   const ok = releases.filter((r: any) => pickCandidate([r], title, artist));
-  const hit = ok.find((r: any) => r.vinyl) ?? ok[0];
-  if (!hit) return null;
-  const rel = await json(`https://musicbrainz.org/ws/2/release/${hit.id}?inc=recordings&fmt=json`, headers);
-  const tracks = (rel?.media ?? []).flatMap((m: any) => m.tracks ?? []);
-  const sides = tracks.map((t: any) => String(t.number ?? '').charAt(0).toUpperCase());
-  // Solo si es un LP de dos caras (A y B); con más discos, las caras se reparten por la mitad.
-  const twoSides = sides.every((s: string) => s === 'A' || s === 'B') && sides.includes('B');
-  return {
-    names: tracks.map((t: any) => String(t.title ?? '')),
-    durations: tracks.map((t: any) => (t.length ?? t.recording?.length ?? 0) / 1000),
-    sides: twoSides ? (sides as Side[]) : undefined,
-  };
+  const chosen = [...ok.filter((r: any) => r.vinyl), ...ok.filter((r: any) => !r.vinyl)].slice(0, 3);
+  const out: Tracklist[] = [];
+  for (const hit of chosen) {
+    await wait(1100);
+    try {
+      const rel = await json(`https://musicbrainz.org/ws/2/release/${hit.id}?inc=recordings&fmt=json`, headers);
+      const tracks = (rel?.media ?? []).flatMap((m: any) => m.tracks ?? []);
+      const sides = tracks.map((t: any) => String(t.number ?? '').charAt(0).toUpperCase());
+      // Solo si es un LP de dos caras (A y B); con más discos, las caras se reparten por la mitad.
+      const twoSides = sides.every((x: string) => x === 'A' || x === 'B') && sides.includes('B');
+      out.push({
+        names: tracks.map((t: any) => String(t.title ?? '')),
+        durations: tracks.map((t: any) => (t.length ?? t.recording?.length ?? 0) / 1000),
+        sides: twoSides ? (sides as Side[]) : undefined,
+        source: 'MusicBrainz',
+      });
+    } catch {
+      // Esa edición no responde: se prueba con la siguiente.
+    }
+  }
+  return out;
 }
 
 /**
- * Busca la lista de canciones. Devuelve null si no se encontró el disco y 'offline' si ningún
- * catálogo respondió (para volver a intentarlo más tarde).
+ * Busca la lista de canciones en todos los catálogos y devuelve todas las que encuentre (de
+ * ediciones distintas: vinilo, CD, remasterizada…), para quedarse luego con la que encaje con
+ * el archivo. 'offline' si ningún catálogo respondió (se vuelve a intentar más tarde).
  */
-export async function findTracklist(title: string, artist: string): Promise<Tracklist | null | 'offline'> {
-  if (!simple(title)) return null;
+export async function findTracklists(title: string, artist: string): Promise<Tracklist[] | 'offline'> {
+  if (!simple(title)) return [];
   let answered = false;
   const found: Tracklist[] = [];
-  for (const source of [fromMusicBrainz, fromItunes, fromDeezer]) {
+  const sources: (() => Promise<Tracklist[]>)[] = [
+    () => fromMusicBrainz(title, artist),
+    async () => [{ ...(await fromItunes(title, artist)), source: 'iTunes' } as Tracklist],
+    async () => [{ ...(await fromDeezer(title, artist)), source: 'Deezer' } as Tracklist],
+  ];
+  for (const source of sources) {
     try {
-      const list = await source(title, artist);
+      const lists = await source();
       answered = true;
-      if (valid(list)) found.push(list);
-      if (found.length) break;
+      found.push(...lists.filter((l) => valid(l)));
     } catch {
       // Sin conexión o el servicio no responde: se prueba con el siguiente.
     }
   }
-  return found[0] ?? (answered ? null : 'offline');
+  return answered ? found : 'offline';
 }
 
 export type Fit = { starts: number[]; names: string[]; sides?: Side[] };

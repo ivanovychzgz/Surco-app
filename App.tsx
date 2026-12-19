@@ -318,6 +318,7 @@ function Main() {
               albums={crateAlbums}
               width={crateW}
               onNext={() => setFront((i) => (i + 1) % Math.max(1, albums.length))}
+              onPrev={() => setFront((i) => (i - 1 + Math.max(1, albums.length)) % Math.max(1, albums.length))}
               onOpen={openCover}
               onLongPress={confirmDelete}
             />

@@ -40,6 +40,8 @@ export type Album = {
   coverSearched?: boolean;
   /** Ya se buscaron los silencios entre canciones (con o sin éxito). */
   analyzed?: boolean;
+  /** Ya se leyó el archivo entero con esta versión (la curva de volumen debería estar guardada). */
+  levelsRead?: boolean;
   /** Ya se buscaron en internet los títulos de las canciones (con o sin éxito). */
   titlesChecked?: boolean;
   /** Aviso para la contraportada, por ejemplo "Buscando las canciones…". */

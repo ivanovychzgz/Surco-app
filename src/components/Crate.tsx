@@ -9,6 +9,8 @@ type Props = {
   albums: Album[];
   width: number;
   onNext: () => void;
+  /** Vuelve al disco anterior (arrastrando hacia arriba). */
+  onPrev: () => void;
   onOpen: (album: Album) => void;
   onLongPress: (album: Album) => void;
 };
@@ -161,18 +163,22 @@ const CrateLip = memo(function CrateLip({ width, height }: { width: number; heig
 
 /**
  * Caja expositora de metal con los discos. Arrastra la portada de delante hacia abajo para
- * pasar al siguiente disco; tócala para verla en grande; mantenla pulsada para quitar el disco.
+ * pasar al siguiente disco, o hacia arriba para volver al anterior; tócala para verla en grande;
+ * mantenla pulsada para quitar el disco.
  */
-export function Crate({ albums, width, onNext, onOpen, onLongPress }: Props) {
+export function Crate({ albums, width, onNext, onPrev, onOpen, onLongPress }: Props) {
   const s = width / VW;
   const height = VH * s;
   const front = albums[0];
+  // El anterior es el último de la lista (la caja da la vuelta). Con un solo disco no hay anterior.
+  const prev = albums.length > 1 ? albums[albums.length - 1] : null;
 
   const fold = useRef(new Animated.Value(0)).current; // 0 = de pie, 1 = tumbada hacia delante
   const lift = useRef(new Animated.Value(0)).current; // la siguiente sube un poco al aparecer
+  const rise = useRef(new Animated.Value(0)).current; // el disco anterior: 0 = tumbado, 1 = de pie delante
   const busy = useRef(false);
-  const live = useRef({ front, onNext, onOpen, onLongPress, s });
-  live.current = { front, onNext, onOpen, onLongPress, s };
+  const live = useRef({ front, prev, onNext, onPrev, onOpen, onLongPress, s });
+  live.current = { front, prev, onNext, onPrev, onOpen, onLongPress, s };
 
   const flip = () => {
     busy.current = true;
@@ -189,17 +195,35 @@ export function Crate({ albums, width, onNext, onOpen, onLongPress }: Props) {
     });
   };
 
+  // Al revés que flip: el disco anterior, que estaba tumbado delante, se levanta y tapa al actual.
+  const flipBack = () => {
+    busy.current = true;
+    Animated.timing(rise, { toValue: 1, duration: 260, easing: Easing.out(Easing.quad), useNativeDriver: false }).start(() => {
+      live.current.onPrev();
+      // Espera a que la caja se pinte con el anterior delante antes de quitar la capa que se ha levantado.
+      requestAnimationFrame(() => {
+        rise.setValue(0);
+        busy.current = false;
+      });
+    });
+  };
+
   const pan = useMemo(() => {
     let t0 = 0;
     let moved = 0;
-    let p = 0;
+    let p = 0; // hacia abajo: siguiente
+    let up = 0; // hacia arriba: anterior
     let longTimer: ReturnType<typeof setTimeout> | null = null;
     let longFired = false;
     const clearLong = () => {
       if (longTimer) clearTimeout(longTimer);
       longTimer = null;
     };
-    const settle = () => Animated.timing(fold, { toValue: 0, duration: 200, useNativeDriver: false }).start();
+    const settle = () =>
+      Animated.parallel([
+        Animated.timing(fold, { toValue: 0, duration: 200, useNativeDriver: false }),
+        Animated.timing(rise, { toValue: 0, duration: 200, useNativeDriver: false }),
+      ]).start();
     return PanResponder.create({
       onStartShouldSetPanResponder: () => !busy.current && !!live.current.front,
       onPanResponderTerminationRequest: () => false,
@@ -207,6 +231,7 @@ export function Crate({ albums, width, onNext, onOpen, onLongPress }: Props) {
         t0 = Date.now();
         moved = 0;
         p = 0;
+        up = 0;
         longFired = false;
         clearLong();
         longTimer = setTimeout(() => {
@@ -219,13 +244,17 @@ export function Crate({ albums, width, onNext, onOpen, onLongPress }: Props) {
       onPanResponderMove: (_, g) => {
         moved = Math.max(moved, Math.hypot(g.dx, g.dy));
         if (moved >= 12) clearLong();
-        p = Math.min(1, Math.max(0, g.dy / (420 * live.current.s)));
+        const dist = 420 * live.current.s;
+        p = Math.min(1, Math.max(0, g.dy / dist));
+        up = live.current.prev ? Math.min(1, Math.max(0, -g.dy / dist)) : 0;
         fold.setValue(p * 0.85);
+        rise.setValue(up * 0.85);
       },
       onPanResponderRelease: () => {
         clearLong();
         if (longFired) return settle();
         if (p > 0.2) return flip();
+        if (up > 0.2) return flipBack();
         settle();
         // Un toque se mide en píxeles de pantalla: el temblor del dedo no lo estropea.
         if (moved < 12 && Date.now() - t0 < 600 && live.current.front) live.current.onOpen(live.current.front);
@@ -242,6 +271,9 @@ export function Crate({ albums, width, onNext, onOpen, onLongPress }: Props) {
   const visibleH = (LIP_Y - FRONT.y) * s;
   const scaleY = fold.interpolate({ inputRange: [0, 1], outputRange: [1, 0.02] });
   const shade = fold.interpolate({ inputRange: [0, 1], outputRange: [0, 0.5] });
+  const riseScale = rise.interpolate({ inputRange: [0, 1], outputRange: [0.02, 1] });
+  const riseShade = rise.interpolate({ inputRange: [0, 1], outputRange: [0.5, 0] });
+  const riseOpacity = rise.interpolate({ inputRange: [0, 0.01, 1], outputRange: [0, 1, 1] });
   const translateY = lift.interpolate({ inputRange: [0, 1], outputRange: [0, -16 * s] });
 
   return (
@@ -252,7 +284,7 @@ export function Crate({ albums, width, onNext, onOpen, onLongPress }: Props) {
           <Animated.View
             {...pan.panHandlers}
             accessibilityRole="button"
-            accessibilityLabel={`${front.title}, de ${front.artist}. Toca para ver la carátula; arrastra hacia abajo para pasar al siguiente disco`}
+            accessibilityLabel={`${front.title}, de ${front.artist}. Toca para ver la carátula; arrastra hacia abajo para pasar al siguiente disco o hacia arriba para volver al anterior`}
             style={{ width: frontSize, height: frontSize, transformOrigin: 'bottom', transform: [{ translateY }, { scaleY }] }}
           >
             <Svg width={frontSize} height={frontSize} viewBox="0 0 720 720">
@@ -269,6 +301,27 @@ export function Crate({ albums, width, onNext, onOpen, onLongPress }: Props) {
             </Svg>
             <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: '#000', opacity: shade }]} />
           </Animated.View>
+          {prev && (
+            // El disco anterior, tumbado hacia delante, que se levanta al arrastrar hacia arriba.
+            <Animated.View
+              pointerEvents="none"
+              style={{ position: 'absolute', left: 0, top: 0, width: frontSize, height: frontSize, opacity: riseOpacity, transformOrigin: 'bottom', transform: [{ scaleY: riseScale }] }}
+            >
+              <Svg width={frontSize} height={frontSize} viewBox="0 0 720 720">
+                <Defs>
+                  <LinearGradient id="surco-prevSheen" x1="0" y1="0" x2="1" y2="1">
+                    <Stop offset="0" stopColor="#fff" stopOpacity="0.22" />
+                    <Stop offset="0.4" stopColor="#fff" stopOpacity="0" />
+                    <Stop offset="1" stopColor="#000" stopOpacity="0.18" />
+                  </LinearGradient>
+                </Defs>
+                <CoverArt album={prev} x={0} y={0} size={720} />
+                <Rect width={720} height={720} rx={4} fill="url(#surco-prevSheen)" />
+                <Rect width={720} height={720} rx={4} fill="none" stroke="#000" strokeOpacity={0.3} />
+              </Svg>
+              <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: '#000', opacity: riseShade }]} />
+            </Animated.View>
+          )}
         </View>
       )}
       <CrateLip width={width} height={height} />

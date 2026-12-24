@@ -4,15 +4,23 @@ import Svg, { Circle, ClipPath, Defs, G, SvgXml } from 'react-native-svg';
 import { ARM, BASE, CONTROLS, DEFS, DISC, TOP } from '../scene/turntableArt';
 import type { Album, Rpm } from '../types';
 import { CoverArt } from './CoverArt';
+import { PITCH_BOX, PitchSlider } from './PitchSlider';
 
 type Props = {
   width: number;
   album: Album | null;
   needleDown: boolean;
+  /** El motor está en marcha (con la aguja puesta puede estar parado). */
+  running: boolean;
+  /** Velocidad del plato en este instante (1 = 33⅓ rpm): la misma a la que suena la música. */
+  getSpeed: () => number;
   sideProgress: number;
   rpm: Rpm;
   onDrop: () => void;
   onLift: () => void;
+  /** Perilla: arranca o para el plato sin mover la aguja. */
+  onToggle: () => void;
+  onPitch: (pitch: number) => void;
   onSkip: (dir: 1 | -1) => void;
   onRpm: (rpm: Rpm) => void;
 };
@@ -76,20 +84,18 @@ const DEG_PER_SEC_33 = 360 / 1.8;
 
 /**
  * El tocadiscos plateado aprobado: el disco gira con el plato, el brazo se arrastra hasta el
- * disco (o se toca la perilla de la izquierda) y los botones 33 y 45 cambian la velocidad.
+ * disco y los botones 33 y 45 y el pitch cambian la velocidad.
+ * La perilla de la izquierda arranca y para el plato poco a poco, con la aguja apoyada.
  */
-export function Turntable({ width, album, needleDown, sideProgress, rpm, onDrop, onLift, onSkip, onRpm }: Props) {
+export function Turntable({ width, album, needleDown, running, getSpeed, sideProgress, rpm, onDrop, onLift, onToggle, onSkip, onRpm, onPitch }: Props) {
   const s = width / VW;
   const height = VH * s;
   const px = (x: number) => (x - VX) * s;
   const py = (y: number) => (y - VY) * s;
 
-  // Giro del disco: la velocidad sube y baja poco a poco, como un plato de verdad.
+  // Giro del disco: sigue al motor, igual que el sonido.
   const angle = useRef(new Animated.Value(0)).current;
-  const spin = useRef({ angle: 0, speed: 0, target: 0, nudge: 0 });
-  useEffect(() => {
-    spin.current.target = needleDown ? (rpm === 45 ? 45 / (100 / 3) : 1) : 0;
-  }, [needleDown, rpm]);
+  const spin = useRef({ angle: 0, nudge: 0 });
   useEffect(() => {
     let raf = 0;
     let last = Date.now();
@@ -98,11 +104,9 @@ export function Turntable({ width, album, needleDown, sideProgress, rpm, onDrop,
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
       const st = spin.current;
-      const k = st.target > st.speed ? 2.2 : 0.9; // arranca más rápido de lo que frena
-      st.speed += (st.target - st.speed) * (1 - Math.exp(-k * dt));
-      if (st.target === 0 && st.speed < 0.003) st.speed = 0;
-      if (st.speed > 0 || st.nudge) {
-        st.angle = (st.angle + st.speed * DEG_PER_SEC_33 * dt + st.nudge) % 360;
+      const speed = getSpeed();
+      if (speed > 0 || st.nudge) {
+        st.angle = (st.angle + speed * DEG_PER_SEC_33 * dt + st.nudge) % 360;
         st.nudge = 0;
         angle.setValue(st.angle);
       }
@@ -110,7 +114,7 @@ export function Turntable({ width, album, needleDown, sideProgress, rpm, onDrop,
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, [angle]);
+  }, [angle, getSpeed]);
 
   // Deslizar sobre el disco = girarlo con la mano para cambiar de canción.
   const skipRef = useRef(onSkip);
@@ -207,11 +211,11 @@ export function Turntable({ width, album, needleDown, sideProgress, rpm, onDrop,
     () =>
       svgDoc(
         FULL,
-        CONTROLS.replace('__KNOB__', needleDown ? '55' : '0')
+        CONTROLS.replace('__KNOB__', running ? '55' : '0')
           .replace('__LED33__', rpm === 33 ? '#ff7a3d' : '#c7cacf')
           .replace('__LED45__', rpm === 45 ? '#ff7a3d' : '#c7cacf'),
       ),
-    [needleDown, rpm],
+    [running, rpm],
   );
 
   const rotate = angle.interpolate({ inputRange: [0, 360], outputRange: ['0deg', '360deg'] });
@@ -275,10 +279,10 @@ export function Turntable({ width, album, needleDown, sideProgress, rpm, onDrop,
 
       {/* Perilla de encendido y botones de velocidad */}
       <Pressable
-        onPress={() => (needleDown ? onLift() : onDrop())}
+        onPress={onToggle}
         disabled={!album}
         accessibilityRole="button"
-        accessibilityLabel={needleDown ? 'Parar' : 'Poner en marcha'}
+        accessibilityLabel={running ? 'Parar' : 'Poner en marcha'}
         style={[styles.handle, { left: px(190), top: py(870), width: 160 * s, height: 160 * s, borderRadius: 80 * s }]}
       />
       {([33, 45] as Rpm[]).map((v) => (
@@ -292,6 +296,7 @@ export function Turntable({ width, album, needleDown, sideProgress, rpm, onDrop,
           style={[styles.handle, { left: px(v === 33 ? 1100 : 1214), top: py(930), width: 110 * s, height: 90 * s }]}
         />
       ))}
+      <PitchSlider s={s} left={px(PITCH_BOX.x)} top={py(PITCH_BOX.y)} onPitch={onPitch} />
     </View>
   );
 }

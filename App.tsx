@@ -261,9 +261,11 @@ function Main() {
           ? vinyl.hasOtherSide
             ? `Fin de la cara ${vinyl.side}. Dale la vuelta.`
             : 'Fin del disco'
-          : vinyl.needleDown
-            ? 'Desliza el disco para cambiar de canción'
-            : 'Arrastra el brazo hasta el disco o gira la perilla';
+          : vinyl.needleDown && !vinyl.running
+            ? 'Disco parado. Pulsa la perilla y sigue desde aquí'
+            : vinyl.needleDown
+              ? 'Desliza el disco para cambiar de canción'
+              : 'Arrastra el brazo hasta el disco o gira la perilla';
 
   // Tamaños: el tocadiscos a lo ancho y la caja con el alto que quede (al menos un 60 % del ancho).
   const { w, h } = area;
@@ -288,10 +290,14 @@ function Main() {
               width={ttW}
               album={vinyl.album}
               needleDown={vinyl.needleDown}
+              running={vinyl.running}
+              getSpeed={vinyl.getSpeed}
               sideProgress={vinyl.sideProgress}
               rpm={vinyl.rpm}
               onDrop={vinyl.dropNeedle}
               onLift={vinyl.liftNeedle}
+              onToggle={vinyl.toggleMotor}
+              onPitch={vinyl.setPitch}
               onSkip={vinyl.skip}
               onRpm={vinyl.setRpm}
             />

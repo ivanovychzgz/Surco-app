@@ -2,14 +2,17 @@ import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-au
 import * as Haptics from 'expo-haptics';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform } from 'react-native';
+import { CHANGE_MS, createMotor, motorSpeed, motorTo, volumeAt } from './motor';
 import { fileKey, sideEntries, trackEnd, trackSide } from './library';
 import { getStreamSource } from './onedrive/graph';
 import type { Album, Ambience, Rpm, Side, Track } from './types';
 
 const crackleSource = require('../assets/audio/crackle.wav');
 const CRACKLE_VOLUME: Record<Ambience, number> = { 0: 0, 1: 0.12, 2: 0.25, 3: 0.4 };
-/** Tiempo que tarda el plato en llegar a su velocidad al bajar la aguja. */
-const SPIN_UP_MS = 900;
+/** Cada cuánto se ajusta el sonido a la velocidad del plato. */
+const TICK_MS = 60;
+/** Lo más lento que admite el reproductor de Android. */
+const MIN_RATE = 0.1;
 /** A 45 rpm, un disco de 33⅓ suena más rápido y más agudo, como en un tocadiscos de verdad. */
 const RATE: Record<Rpm, number> = { 33: 1, 45: 45 / (100 / 3) };
 
@@ -28,10 +31,20 @@ export function useVinylPlayer() {
   const [needleDown, setNeedleDown] = useState(false);
   const [sideEnded, setSideEnded] = useState(false);
   const [ambience, setAmbience] = useState<Ambience>(2);
+  const ambienceRef = useRef<Ambience>(2);
+  ambienceRef.current = ambience;
   const [rpm, setRpmState] = useState<Rpm>(33);
 
-  const rampTimer = useRef<ReturnType<typeof setInterval> | null>(null);
-  const wowTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  /** El motor está en marcha. Con la aguja puesta y el motor parado, la música espera ahí. */
+  const [running, setRunning] = useState(false);
+  const runningRef = useRef(false);
+  const motor = useRef(createMotor()).current;
+  const pitchRef = useRef(0);
+  const ticker = useRef<ReturnType<typeof setInterval> | null>(null);
+  /** Última velocidad y volumen enviados al reproductor, para no repetirlos. */
+  const sent = useRef({ rate: 0, volume: -1, crackle: -1 });
+  /** Enlace de OneDrive que se está pidiendo y posición a la que habrá que ir cuando llegue. */
+  const linkPending = useRef<{ key: string | null; target: number } | null>(null);
   /** Archivo cargado en el reproductor (varias canciones pueden compartirlo). */
   const loadedFile = useRef<string | null>(null);
   /** Salto pendiente hasta que el archivo recién cargado esté listo. */
@@ -70,69 +83,128 @@ export function useVinylPlayer() {
   useEffect(() => {
     setAudioModeAsync({ playsInSilentMode: true }).catch(() => {});
     crackle.loop = true;
-  }, [crackle]);
+    // El tono cambia con la velocidad, como en un disco de verdad.
+    player.shouldCorrectPitch = false;
+  }, [crackle, player]);
 
-  const stopTimers = () => {
-    if (rampTimer.current) clearInterval(rampTimer.current);
-    if (wowTimer.current) clearInterval(wowTimer.current);
-    rampTimer.current = null;
-    wowTimer.current = null;
+  const getSpeed = useCallback(() => motorSpeed(motor, Date.now()), [motor]);
+  /** Velocidad que piden los botones 33/45 y el pitch. */
+  const wantedSpeed = () => RATE[rpmRef.current] * (1 + pitchRef.current);
+
+  const stopTicker = () => {
+    if (ticker.current) clearInterval(ticker.current);
+    ticker.current = null;
   };
 
-  /** Arranque del plato: la canción empieza lenta y grave y sube hasta su velocidad real. */
-  const spinUp = useCallback(() => {
-    stopTimers();
-    player.shouldCorrectPitch = false;
-    const begin = Date.now();
-    const target = RATE[rpmRef.current];
-    player.setPlaybackRate(target * 0.55);
-    rampTimer.current = setInterval(() => {
-      const t = Math.min(1, (Date.now() - begin) / SPIN_UP_MS);
-      const eased = 1 - Math.pow(1 - t, 3);
-      player.setPlaybackRate(RATE[rpmRef.current] * (0.55 + 0.45 * eased));
-      if (t >= 1 && rampTimer.current) {
-        clearInterval(rampTimer.current);
-        rampTimer.current = null;
-      }
-    }, 50);
-  }, [player]);
+  /** Pone el sonido a la velocidad que lleva el plato. Al pararse del todo, deja la música en pausa. */
+  const syncSound = useCallback(() => {
+    const now = Date.now();
+    const speed = motorSpeed(motor, now);
+    if (!runningRef.current && speed === 0) {
+      stopTicker();
+      player.pause();
+      crackle.pause();
+      return;
+    }
+    // Lloro y trémolo ("wow & flutter") en el nivel fuerte: la velocidad oscila un pelín.
+    const wow = ambienceRef.current === 3 ? 0.004 * Math.sin(2 * Math.PI * 0.55 * (now / 1000)) : 0;
+    const rate = Math.max(MIN_RATE, speed * (1 + wow));
+    const last = sent.current;
+    if (Math.abs(rate - last.rate) >= 0.0008 || (rate !== last.rate && motor.to === speed && !wow)) {
+      player.setPlaybackRate(rate);
+      last.rate = rate;
+    }
+    const volume = volumeAt(speed);
+    if (volume !== last.volume) {
+      player.volume = volume;
+      last.volume = volume;
+    }
+    const noise = CRACKLE_VOLUME[ambienceRef.current] * volume;
+    if (noise !== last.crackle) {
+      crackle.volume = noise;
+      last.crackle = noise;
+    }
+  }, [motor, player, crackle]);
+
+  /** Empieza (o sigue) a sonar con la aguja puesta, a la velocidad que lleve el plato. */
+  const startSound = useCallback(() => {
+    if (runningRef.current) motorTo(motor, wantedSpeed(), Date.now());
+    else if (motorSpeed(motor, Date.now()) === 0) return; // parado: la aguja espera en su sitio
+    sent.current = { rate: 0, volume: -1, crackle: -1 };
+    syncSound();
+    player.play();
+    if (ambienceRef.current > 0) crackle.play();
+    stopTicker();
+    ticker.current = setInterval(syncSound, TICK_MS);
+  }, [motor, player, crackle, syncSound]);
+
+  const setMotorOn = (on: boolean) => {
+    runningRef.current = on;
+    setRunning(on);
+    if (!on) motorTo(motor, 0, Date.now());
+  };
+
+  /** Corta el sonido (aguja levantada) y deja que el plato se frene solo. */
+  const silence = useCallback(() => {
+    stopTicker();
+    player.pause();
+    crackle.pause();
+    setMotorOn(false);
+    setNeedleDown(false);
+    needleRef.current = false;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [player, crackle]);
 
   const playCurrent = useCallback(
-    async (withSpinUp: boolean, seek: boolean, resumeAt?: number) => {
+    async (seek: boolean, resumeAt?: number) => {
       if (!album || !track) return;
       const key = fileKey(track);
       // Retomar tras un corte: se pide un enlace nuevo y se vuelve a la misma posición.
       if (resumeAt != null) loadedFile.current = null;
       const target = resumeAt ?? start;
+      // Ya se está pidiendo este archivo: sonará al llegar, en la canción que toque.
+      if (linkPending.current?.key === key && loadedFile.current === key) {
+        if (seek) linkPending.current.target = target;
+        return;
+      }
       if (loadedFile.current !== key) {
         loadedFile.current = key;
         setLoadError(null);
         let source: Track['source'];
+        let goTo = target;
         if (track.oneDriveId) {
           setBuffering(true);
+          const link = { key, target };
+          linkPending.current = link;
           try {
             source = await getStreamSource(track.oneDriveId);
           } catch (e) {
+            if (linkPending.current !== link) return;
+            linkPending.current = null;
             setBuffering(false);
             if (loadedFile.current === key) {
               loadedFile.current = null;
               setLoadError(e instanceof Error ? e.message : String(e));
-              setNeedleDown(false);
-              needleRef.current = false;
+              silence();
             }
             return;
           }
-          setBuffering(false);
           // Mientras llegaba el enlace, el usuario pudo cambiar de disco.
+          if (linkPending.current !== link) return;
+          linkPending.current = null;
+          setBuffering(false);
           if (loadedFile.current !== key) return;
+          goTo = link.target;
         } else {
+          linkPending.current = null;
+          setBuffering(false);
           source = track.source;
         }
         player.replace(source ?? null);
-        pendingSeek.current = target > 0 ? target : null;
-        expectAt.current = target;
+        pendingSeek.current = goTo > 0 ? goTo : null;
+        expectAt.current = goTo;
         expectSince.current = Date.now();
-        lastGood.current = target;
+        lastGood.current = goTo;
         // ...o levantar la aguja: la canción queda cargada, pero no suena.
         if (!needleRef.current) return;
       } else if (seek) {
@@ -141,13 +213,9 @@ export function useVinylPlayer() {
         lastGood.current = start;
         player.seekTo(start).catch(() => {});
       }
-      player.play();
-      if (withSpinUp && resumeAt == null) spinUp();
-      else player.setPlaybackRate(RATE[rpmRef.current]);
-      crackle.volume = CRACKLE_VOLUME[ambience];
-      if (ambience > 0) crackle.play();
+      startSound();
     },
-    [album, track, start, player, crackle, ambience, spinUp],
+    [album, track, start, player, startSound, silence],
   );
 
   // El salto al inicio de la canción, en cuanto el archivo nuevo está cargado.
@@ -159,25 +227,21 @@ export function useVinylPlayer() {
     }
   }, [status.isLoaded, status.duration, player]);
 
-  // Al cambiar de pista con la aguja puesta, la siguiente suena sin rampa de arranque.
+  // Al cambiar de pista con la aguja puesta, la siguiente suena a la velocidad que lleve el plato.
   useEffect(() => {
     if (flowedOn.current) {
       flowedOn.current = false;
       return;
     }
-    if (needleDown && !sideEnded) playCurrent(false, true);
+    if (needleDown && !sideEnded) playCurrent(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trackIndex, album?.id, side]);
 
   const endSide = useCallback(() => {
-    stopTimers();
-    player.pause();
-    crackle.pause();
-    setNeedleDown(false);
-    needleRef.current = false;
+    silence();
     setSideEnded(true);
     haptic(Haptics.ImpactFeedbackStyle.Light);
-  }, [player, crackle]);
+  }, [silence]);
 
   // Cuando el reproductor llega a donde se le mandó, su posición vuelve a ser fiable.
   useEffect(() => {
@@ -204,20 +268,16 @@ export function useVinylPlayer() {
     (reason: string) => {
       if (!track?.oneDriveId || !needleRef.current) return false;
       if (retries.current >= 3) {
-        stopTimers();
-        player.pause();
-        crackle.pause();
-        setNeedleDown(false);
-        needleRef.current = false;
+        silence();
         loadedFile.current = null;
         setLoadError(`OneDrive cortó la canción (${reason}). Vuelve a bajar la aguja para reintentar.`);
         return true;
       }
       retries.current += 1;
-      playCurrent(false, false, Math.max(0, lastGood.current - 1));
+      playCurrent(false, Math.max(0, lastGood.current - 1));
       return true;
     },
-    [track, player, crackle, playCurrent],
+    [track, silence, playCurrent],
   );
 
   // Error del reproductor: con OneDrive se reintenta; si no, se avisa.
@@ -253,38 +313,35 @@ export function useVinylPlayer() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentTime]);
 
-  // Lloro y trémolo ("wow & flutter") en el nivel fuerte: la velocidad oscila un pelín.
+  // Al cambiar el "sonido de vinilo" mientras gira el disco (el volumen lo ajusta syncSound).
   useEffect(() => {
-    if (wowTimer.current) clearInterval(wowTimer.current);
-    wowTimer.current = null;
-    if (!needleDown || ambience < 3) return;
-    const t0 = Date.now();
-    wowTimer.current = setInterval(() => {
-      if (rampTimer.current) return;
-      const t = (Date.now() - t0) / 1000;
-      player.setPlaybackRate(RATE[rpmRef.current] * (1 + 0.004 * Math.sin(2 * Math.PI * 0.55 * t)));
-    }, 120);
-    return () => {
-      if (wowTimer.current) clearInterval(wowTimer.current);
-    };
-  }, [needleDown, ambience, player]);
-
-  useEffect(() => {
-    crackle.volume = CRACKLE_VOLUME[ambience];
-    if (needleDown && ambience > 0) crackle.play();
+    if (!ticker.current) return;
+    if (ambience > 0) crackle.play();
     else crackle.pause();
-  }, [ambience, needleDown, crackle]);
+  }, [ambience, crackle]);
 
-  useEffect(() => stopTimers, []);
+  useEffect(() => stopTicker, []);
 
   const setRpm = useCallback(
     (v: Rpm) => {
       rpmRef.current = v;
       setRpmState(v);
       haptic(Haptics.ImpactFeedbackStyle.Light);
-      if (needleRef.current && !rampTimer.current) player.setPlaybackRate(RATE[v]);
+      if (motor.to > 0) motorTo(motor, wantedSpeed(), Date.now(), CHANGE_MS);
     },
-    [player],
+    [motor],
+  );
+
+  /** Pitch: de -0,08 a +0,08 sobre la velocidad elegida. Se queda puesto al cambiar de disco. */
+  const setPitch = useCallback(
+    (v: number) => {
+      pitchRef.current = v;
+      if (motor.to <= 0) return;
+      // Si el plato aún está arrancando, sigue arrancando hacia la velocidad nueva.
+      const left = motor.since + motor.ms - Date.now();
+      motorTo(motor, wantedSpeed(), Date.now(), Math.max(100, left));
+    },
+    [motor],
   );
 
   const dropNeedle = useCallback(() => {
@@ -295,31 +352,45 @@ export function useVinylPlayer() {
     retries.current = 0;
     setNeedleDown(true);
     needleRef.current = true;
+    setMotorOn(true);
     // Si la aguja estaba levantada a media canción, sigue donde se quedó; si no, va a su inicio.
     const pos = player.currentTime || 0;
     const inside = pos >= start - 0.5 && (end == null || pos < end);
-    playCurrent(true, !inside);
+    playCurrent(!inside);
   }, [album, track, playCurrent, player, start, end]);
 
   const liftNeedle = useCallback(() => {
-    stopTimers();
-    player.pause();
-    crackle.pause();
-    setNeedleDown(false);
-    needleRef.current = false;
+    silence();
     haptic(Haptics.ImpactFeedbackStyle.Light);
-  }, [player, crackle]);
+  }, [silence]);
+
+  /**
+   * Botón de marcha y parada. Al parar, el disco y la música frenan poco a poco con la aguja
+   * apoyada; al volver a pulsar, la canción sigue desde ese punto cogiendo velocidad.
+   */
+  const toggleMotor = useCallback(() => {
+    if (!needleRef.current) {
+      dropNeedle();
+      return;
+    }
+    haptic(Haptics.ImpactFeedbackStyle.Light);
+    if (runningRef.current) {
+      setMotorOn(false);
+      return;
+    }
+    setMotorOn(true);
+    retries.current = 0;
+    expectSince.current = Date.now();
+    playCurrent(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dropNeedle, playCurrent]);
 
   const reset = () => {
     retries.current = 0;
     expectAt.current = null;
-    stopTimers();
-    player.pause();
-    crackle.pause();
+    silence();
     pendingSeek.current = null;
     setLoadError(null);
-    setNeedleDown(false);
-    needleRef.current = false;
     setSideEnded(false);
   };
 
@@ -359,7 +430,8 @@ export function useVinylPlayer() {
     haptic(Haptics.ImpactFeedbackStyle.Medium);
     setNeedleDown(true);
     needleRef.current = true;
-    playCurrent(true, true);
+    setMotorOn(true);
+    playCurrent(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoPlay]);
 
@@ -418,11 +490,14 @@ export function useVinylPlayer() {
     albumIndex: entry?.index ?? -1,
     trackIndex,
     needleDown,
+    running,
+    getSpeed,
     sideEnded,
     ambience,
     setAmbience,
     rpm,
     setRpm,
+    setPitch,
     currentTime: trackTime,
     duration: trackDuration,
     sideProgress,
@@ -434,6 +509,7 @@ export function useVinylPlayer() {
     refreshAlbum,
     dropNeedle,
     liftNeedle,
+    toggleMotor,
     flip,
     skip,
   };

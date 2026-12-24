@@ -8,7 +8,7 @@ La pantalla está pensada para el móvil: el tocadiscos plateado arriba, a lo an
 
 - **Caja de discos:** arrastra la portada de delante hacia abajo para pasar al siguiente disco. Tócala para verla en grande; mantenla pulsada para quitar el disco.
 - **Carátula y contraportada:** con la portada en grande, desliza de derecha a izquierda para darle la vuelta y ver las canciones de cada cara. Al elegir una, el disco va al tocadiscos y suena.
-- **Tocadiscos:** la perilla de la izquierda lo pone en marcha o lo para; también puedes arrastrar el brazo hasta el disco (o tocarlo). Los botones 33 y 45 cambian la velocidad (a 45 suena más rápido y más agudo, como en un plato de verdad). El plato arranca poco a poco.
+- **Tocadiscos:** la perilla de la izquierda lo pone en marcha o lo para poco a poco, sin levantar la aguja: al volver a girarla, la canción sigue desde ese punto. También puedes arrastrar el brazo hasta el disco (o tocarlo). Los botones 33 y 45 cambian la velocidad (a 45 suena más rápido y más agudo, como en un plato de verdad) y el pitch de la derecha la afina un ±8 % (hacia abajo, más rápido; en el centro encaja en 0).
 - **Cambiar de canción girando el disco:** desliza el disco a la derecha para la siguiente y a la izquierda para la anterior.
 - **Cara A y cara B:** al acabar la cara A, la aguja se levanta y hay que darle la vuelta.
 - **Discos enteros en un solo MP3:** se separan las canciones buscando los silencios entre ellas (leyendo el MP3 sin decodificarlo, así que funciona en el móvil y con archivos de una hora). Se hace una sola vez, nada más importar el disco (del móvil o de OneDrive), y los cortes se guardan con él. Los discos de la colección de Ivan que ya conocemos (`src/catalog.ts`) traen la lista de canciones y sus tiempos, y no hace falta analizarlos.
@@ -71,9 +71,10 @@ Notas:
 ## Estructura
 
 - `App.tsx`: pantalla principal (tocadiscos, lo que suena, caja) y el trabajo de fondo que saca portadas y separa canciones.
-- `src/useVinylPlayer.ts`: lógica de reproducción (aguja, caras, 33/45, varias canciones dentro de un mismo archivo, arranque del plato, crujido).
+- `src/useVinylPlayer.ts`: lógica de reproducción (aguja, caras, 33/45, varias canciones dentro de un mismo archivo, pitch, crujido).
+- `src/motor.ts`: velocidad del plato (arranque, frenado, 33/45 y pitch); la siguen a la vez el disco y el sonido.
 - `src/scene/turntableArt.ts`: el dibujo aprobado del tocadiscos, sacado de `tocadiscos-interactivo.html` (por capas: base, disco, brazo y controles).
-- `src/components/Turntable.tsx`, `Crate.tsx`, `CoverViewer.tsx`: tocadiscos, caja de metal y carátula con contraportada.
+- `src/components/Turntable.tsx`, `PitchSlider.tsx`, `Crate.tsx`, `CoverViewer.tsx`: tocadiscos, control de pitch, caja de metal y carátula con contraportada.
 - `src/coverSearch.ts`: búsqueda de portadas en internet cuando el MP3 no trae.
 - `src/audio/`: lectura de etiquetas ID3 (portada, título, letra) y curva de volumen del MP3 para encontrar los silencios.
 - `src/analyze.ts`, `src/catalog.ts`, `src/lyrics.ts`: separación de canciones, discos conocidos y letras.
